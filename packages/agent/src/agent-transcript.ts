@@ -42,6 +42,8 @@ import { readCodexThreads, type CodexThreadRow } from './codex-state.js';
 import { isSchemaError, opencodeDbExists, opencodeDbPath, openOpencodeDb } from './opencode-db.js';
 import { isExistingSessionName } from './sessions.js';
 import { runTmux, isNoServerError } from './tmux-run.js';
+import type { ResumeDescriptor } from '@termhub/protocol/workbench';
+import { validResume } from './workbench-request.js';
 
 const exec = promisify(execFile);
 
@@ -67,6 +69,8 @@ export interface TranscriptChain {
   agent: AgentKind;
   /** Файлы беседы от самого раннего к текущему; сейчас — ровно один, текущий. */
   files: string[];
+  /** Точный ID из проверенного реестра/metadata; имя файла не служит его источником. */
+  resume?: ResumeDescriptor;
   /** Беседа внутри файла — только у opencode: его база держит все беседы разом, и файл
    *  без идентификатора беседы ничего не называет. */
   session?: string;
@@ -251,8 +255,9 @@ function fail(reason: FailureReason, detail: string): TranscriptFailure {
   return { ok: false, reason, detail };
 }
 
-function found(agent: AgentKind, file: string, complete: boolean, live: boolean): TranscriptChain {
-  return { ok: true, agent, files: [file], complete, live };
+function found(agent: AgentKind, file: string, complete: boolean, live: boolean, resumeId?: string): TranscriptChain {
+  const resume = { provider: agent, id: resumeId };
+  return { ok: true, agent, files: [file], complete, live, ...(live && validResume(resume) ? { resume } : {}) };
 }
 
 function describe(err: unknown): string {
@@ -802,7 +807,7 @@ async function claudeFile(entry: ClaudeEntry, live: boolean, src: TranscriptSour
       'no-transcript',
       `Беседы сессии ${entry.sessionId} на диске ещё нет: ${file} (её не начинали или рабочий каталог сменился)`,
     );
-  return found('claude', file, true, live);
+  return found('claude', file, true, live, entry.sessionId);
 }
 
 export interface CodexMeta {
@@ -861,6 +866,27 @@ function descendants(root: number, processes: Map<number, ProcessRow>): number[]
   return [...seen];
 }
 
+/** Сверка процесса перед клавишами /resume. PID панели может принадлежать оболочке
+ * и сохраниться после выхода одного агента и запуска другого. */
+export async function resumeProcess(root: number, agent: 'claude' | 'codex'): Promise<string | undefined> {
+  const processes = new Map((await defaultProcessTable()).map((row) => [row.pid, row]));
+  const identity = (row: ProcessRow): [number, number] => [row.pid, row.startedAt.getTime()];
+  const pane = processes.get(root);
+  if (!pane) return;
+  const matches = descendants(root, processes).map((pid) => processes.get(pid)!).filter(({ args = '' }) => {
+    if (agent === 'codex') return isCodexTui(args);
+    const program = path.basename(args.split(/\s/, 1)[0]!);
+    return program === 'claude' || /^\d+\.\d+\.\d+$/.test(program);
+  });
+  if (matches.length === 0 && !/^(?:\S+\/)?node\b/.test(pane.args ?? '')) return;
+  return JSON.stringify([identity(pane), ...matches.map(identity)]);
+}
+
+/** После /resume тот же клиент может держать другой транскрипт. */
+export function forgetCodexTranscript(pane: string): void {
+  codexCache.delete(pane);
+}
+
 /** Новые TUI передают запись беседы общему daemon. Каталог — только фильтр:
  *  при неоднозначности не выбираем «самый свежий» журнал чужой панели. */
 async function daemonCodexThread(pid: number, processes: Map<number, ProcessRow>, src: TranscriptSources): Promise<TranscriptResult | undefined> {
@@ -898,7 +924,7 @@ async function daemonCodexThread(pid: number, processes: Map<number, ProcessRow>
   }
   if (matches.length > 1) return fail('lookup-failed', 'Несколько бесед Codex в каталоге панели: невозможно однозначно выбрать журнал');
   const match = matches[0];
-  return match ? found('codex', match.file, !match.meta.forkedFrom, true) : undefined;
+  return match ? found('codex', match.file, !match.meta.forkedFrom, true, match.meta.thread) : undefined;
 }
 
 /** Способ второй: открытые файлы процесса панели. undefined — Codex в панели нет. */
@@ -944,7 +970,7 @@ async function codexByTitle(
     if (!withinDir(file, path.join(src.home, CODEX_SESSIONS_DIR)) || !file.endsWith('.jsonl')) return undefined;
     const meta = codexMeta(await src.readHead(file, HEAD_BYTES));
     if (!meta?.root) return undefined;
-    return found('codex', file, !meta.forkedFrom, true);
+    return found('codex', file, !meta.forkedFrom, true, meta.thread);
   } catch {
     return undefined;
   }
@@ -959,7 +985,7 @@ async function codexThread(
   const open = await src.openFiles(descendants(pid, processes));
   const files = open.filter((f) => withinDir(f, root) && f.endsWith('.jsonl')).sort();
   if (files.length === 0) return daemonCodexThread(pid, processes, src);
-  let best: { file: string; started: number; forkedFrom: string } | undefined;
+  let best: { file: string; started: number; forkedFrom: string; thread: string } | undefined;
   let metaSeen = false;
   for (const file of files) {
     let head: string;
@@ -974,7 +1000,7 @@ async function codexThread(
     if (!meta) continue;
     metaSeen = true;
     if (!meta.root) continue;
-    if (!best || meta.started > best.started) best = { file, started: meta.started, forkedFrom: meta.forkedFrom };
+    if (!best || meta.started > best.started) best = { file, started: meta.started, forkedFrom: meta.forkedFrom, thread: meta.thread };
   }
   if (!best)
     return fail(
@@ -985,7 +1011,7 @@ async function codexThread(
     );
   // Корневой поток пишет живой процесс панели; отпочкованный от другого потока помечаем
   // неполным — начало беседы осталось в файле, из которого его отпочковали.
-  return found('codex', best.file, !best.forkedFrom, true);
+  return found('codex', best.file, !best.forkedFrom, true, best.thread);
 }
 
 /** Клиент opencode — TUI или разовый `opencode run`, но не сам фоновый сервер. */

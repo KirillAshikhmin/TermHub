@@ -65,4 +65,38 @@ describe('parseAction — «вернуть из очереди»', () => {
     expect(parseAction({ kind: 'unqueue', queued: -1 })).toBeNull();
     expect(parseAction({ kind: 'unqueue', queued: 1.5 })).toBeNull();
   });
+
+  it('очередь несёт SHA-256 отпечаток; битый отпечаток не доходит до исполнителя', () => {
+    const stamp = 'a1'.repeat(32);
+    for (const kind of ['unqueue', 'send-now']) {
+      expect(parseAction({ kind, stamp, queued: 2, extra: true })).toEqual({ kind, stamp, queued: 2 });
+      // Старые клиенты разбираются: исполнитель ответит stale до первой клавиши.
+      expect(parseAction({ kind })).toEqual({ kind });
+      for (const bad of ['', 1, null, 'a'.repeat(63), 'g'.repeat(64), 'A'.repeat(64)]) {
+        expect(parseAction({ kind, stamp: bad })).toBeNull();
+      }
+    }
+  });
+});
+
+describe('parseAction — native commands', () => {
+  const stamp = 'a'.repeat(64);
+  it('accepts only named commands, bounded attempt ids and stamped operations', () => {
+    expect(parseAction({ kind: 'command', command: 'model', key: 'attempt-1', keys: '\r' })).toEqual({ kind: 'command', command: 'model', key: 'attempt-1' });
+    expect(parseAction({ kind: 'native', stamp, op: 'select', option: '2', keys: '\r' })).toEqual({ kind: 'native', stamp, op: 'select', option: '2' });
+    expect(parseAction({ kind: 'native', stamp, op: 'control', control: 'confirm' })).toEqual({ kind: 'native', stamp, op: 'control', control: 'confirm' });
+    expect(parseAction({ kind: 'native', stamp, op: 'input', text: 'Bash(npm test)' })).toEqual({ kind: 'native', stamp, op: 'input', text: 'Bash(npm test)' });
+    expect(parseAction({ kind: 'native', stamp, op: 'move', direction: 'down' })).toEqual({ kind: 'native', stamp, op: 'move', direction: 'down' });
+  });
+  it('rejects arbitrary commands, control bytes, excessive input and invalid stamps', () => {
+    for (const value of [
+      { kind: 'command', command: 'logout', key: 'x' },
+      { kind: 'command', command: 'new', key: '' },
+      { kind: 'native', stamp: 'short', op: 'control', control: 'confirm' },
+      { kind: 'native', stamp, op: 'control', control: '\r' },
+      { kind: 'native', stamp, op: 'input', text: 'a\n/restart' },
+      { kind: 'native', stamp, op: 'input', text: 'a'.repeat(2049) },
+      { kind: 'native', stamp, op: 'move', direction: 'forward' },
+    ]) expect(parseAction(value)).toBeNull();
+  });
 });

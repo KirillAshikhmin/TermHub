@@ -326,6 +326,22 @@ describe('attachTerminal', () => {
 });
 
 describe('wireTerminalWs', () => {
+  it.each([
+    { code: 1, stderr: "can't find session: sess" },
+    { status: 1, stderr: 'no server running on /tmp/test' },
+  ])('сессия завершилась до attach — CLOSE и обычное закрытие WS (%j)', (failure) => {
+    const { ws, emit, sent, getCloseCode } = makeFakeWs();
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    wire({ attach: (() => { throw Object.assign(new Error('Session not found: sess'), failure); }) as never })(ws as never, 'sess');
+    emit('message', resizeFrame(80, 24));
+    const frames = sent.map((b) => decodeFrame(new Uint8Array(b)));
+    expect(frames.some((f) => f.type === FrameType.Close)).toBe(true);
+    expect(frames.some((f) => f.type === FrameType.Error)).toBe(false);
+    expect(getCloseCode()).toBe(1000);
+    expect(errorLog).not.toHaveBeenCalled();
+    errorLog.mockRestore();
+  });
+
   it('I-1: синхронное падение attach → финальный Error и ws.close(1011), без исключения из обработчика', () => {
     const throwingAttach = (): never => {
       throw new Error('spawn tmux ENOENT');

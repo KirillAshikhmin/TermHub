@@ -20,6 +20,7 @@ import { sfeedHash, sgradleHash, termHash } from './routes';
 import { chatCapable, effectiveView, sessionInfo, setSessionViewPref, type SessionView } from './view-pref';
 
 const ICONS: Record<string, string> = {
+  microphone: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>',
   terminal: '<path d="M4 6l6 6-6 6M12 18h8"/>',
   branch: '<circle cx="6" cy="5" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="19" r="3"/><path d="M6 8v8M18 9a9 9 0 0 1-9 9"/>',
   build: '<path d="M14 3l7 7-4 4-3-3-8 9-3-3 9-8-3-3z"/>',
@@ -43,6 +44,7 @@ const ICONS: Record<string, string> = {
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/>',
   commit: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v6.5M12 15.5V22"/>',
   down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 17v4h14v-4"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   pulse: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
   // Столбики — расход; «i» в круге — сведения о подключении; «A» с иероглифом — язык.
@@ -203,7 +205,8 @@ export type ModalClose = (next?: string | Event) => void;
 /** Модалка поверх приложения. builder получает close(next?). Esc и клик по фону закрывают.
  *  Возвращает cleanup() — тихое закрытие БЕЗ history.back (для цепочки модалок:
  *  закрыть текущую и открыть следующую, не роняя её запоздавшим popstate). */
-export function openModal(builder: (close: ModalClose) => HTMLElement): () => void {
+export function openModal(builder: (close: ModalClose) => HTMLElement, options: { dismissible?: boolean } = {}): () => void {
+  const dismissible = options.dismissible !== false;
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const overlay = document.createElement('div');
   overlay.className = 'th-overlay';
@@ -243,12 +246,12 @@ export function openModal(builder: (close: ModalClose) => HTMLElement): () => vo
   };
   const onPop = (): void => cleanup(); // «Назад» уже снял запись — только чистим
   const onKey = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') close();
+    if (e.key === 'Escape' && dismissible) close();
     else if (e.key === 'Tab') trapFocus(e, card);
   };
 
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) close();
+    if (e.target === overlay && dismissible) close();
   });
 
   const card = builder(close);
@@ -257,7 +260,9 @@ export function openModal(builder: (close: ModalClose) => HTMLElement): () => vo
   document.body.append(overlay);
   overlayDismissers.add(cleanup);
   document.addEventListener('keydown', onKey);
-  history.pushState({ thModal: true }, '');
+  // Обязательное подтверждение не занимает отдельный шаг history: Back уходит с
+  // экрана целиком, а не оставляет его без единственной кнопки продолжения.
+  if (dismissible) history.pushState({ thModal: true }, '');
   window.addEventListener('popstate', onPop);
   requestAnimationFrame(() => overlay.classList.add('is-shown'));
 
@@ -740,6 +745,13 @@ function buildMenu(
     void whenCap('feed', tr).then((ok) => (search.hidden = !ok));
     void whenCap('usage', tr).then((ok) => (usage.hidden = !ok));
     addSep();
+  }
+
+  addPrimary('download', t('offline.title'), () => { location.hash = '#/offline'; });
+  if (transport && !guest) {
+    const projects = addPrimary('folder', t('workbench.title'), () => { location.hash = '#/projects'; });
+    projects.hidden = true;
+    void whenCap('workbench', transport).then((ok) => { projects.hidden = !ok; });
   }
 
   // — Настройки: вид, раскладка, ввод, язык — одним окном (term-settings).

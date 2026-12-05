@@ -20,6 +20,8 @@ export interface PaneShot {
   pane: string;
   /** Команда панели (`pane_current_command`): Claude называет процесс номером версии. */
   command: string;
+  /** PID процесса, который tmux запустил в панели. */
+  process?: number;
 }
 
 const TMUX_TIMEOUT_MS = 3000;
@@ -35,9 +37,9 @@ const KEYS_CHUNK = 512;
 type TmuxRunner = typeof runTmux;
 
 const META_FORMAT =
-  '#{session_name}:#{window_id}.#{pane_id}\t#{alternate_on}\t#{pane_width}\t#{pane_height}\t#{pane_current_command}';
+  '#{session_name}:#{window_id}.#{pane_id}\t#{alternate_on}\t#{pane_width}\t#{pane_height}\t#{pane_pid}\t#{pane_current_command}';
 /** Несуществующая цель отвечает пустыми полями при коде 0 — такой «адрес» не адрес. */
-const META_RE = /^(.+:@\d+\.(%\d+))\t([01])\t(\d+)\t(\d+)\t(.*)$/;
+const META_RE = /^(.+:@\d+\.(%\d+))\t([01])\t(\d+)\t(\d+)\t(\d+)\t(.*)$/;
 const PANE_ID_RE = /%\d+$/;
 
 /** Имя сначала разрешается в ID: tmux трактует даже `=$0:` как ID, а не как имя. */
@@ -52,11 +54,12 @@ async function sessionTarget(
 
 /** Видимый экран активной панели сессии. Сессии нет, сервера нет, панель не названа —
  *  исключение, а не пустой экран: пустой экран распознался бы как «не узнан». */
-export async function capturePane(session: string, socketName: string | undefined): Promise<PaneShot> {
+export async function capturePane(session: string, socketName: string | undefined, history = 0): Promise<PaneShot> {
+  if (!Number.isInteger(history) || history < 0 || history > 200) throw new Error('invalid capture history limit');
   const target = await sessionTarget(session, socketName);
   // Одним запуском: сведения о панели и её экран относятся к одному моменту.
   const out = await runTmux(
-    ['display-message', '-p', '-t', target, META_FORMAT, ';', 'capture-pane', '-p', '-e', '-t', target],
+    ['display-message', '-p', '-t', target, META_FORMAT, ';', 'capture-pane', '-p', '-e', '-t', target, ...(history ? ['-S', `-${history}`] : [])],
     { socketName, timeoutMs: TMUX_TIMEOUT_MS },
   );
   const cut = out.indexOf('\n');
@@ -70,7 +73,8 @@ export async function capturePane(session: string, socketName: string | undefine
     cols: Number(meta[4]),
     rows: Number(meta[5]),
     pane: meta[1]!,
-    command: meta[6]!,
+    process: Number(meta[6]),
+    command: meta[7]!,
   };
 }
 

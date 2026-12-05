@@ -25,6 +25,7 @@ describe('isNoServerError', () => {
   it('чужая ошибка tmux с кодом 1 — не «сервера нет»', () => {
     expect(isNoServerError(failure("can't find session: main\n"))).toBe(false);
     expect(isNoServerError(failure('unknown option -- Q\n'))).toBe(false);
+    expect(isNoServerError(failure('error connecting to /tmp/tmux-501/x (Permission denied)\n'))).toBe(false);
     expect(isNoServerError(failure('duplicate session: main\n'))).toBe(false);
   });
 

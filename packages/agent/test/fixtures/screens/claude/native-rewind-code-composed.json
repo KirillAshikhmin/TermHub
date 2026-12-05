@@ -1,0 +1,10 @@
+{
+  "agent": "claude",
+  "version": "2.1.332",
+  "cols": 120,
+  "rows": 46,
+  "alt": true,
+  "capture": "composed from tmux capture-pane -p -e and installed CLI strings",
+  "tmux": "3.7c",
+  "evidence": "COMPOSED: measured numbered rewind layout + exact labels and warning strings extracted from installed Claude 2.1.332 binary; code restore execution NOT measured"
+}

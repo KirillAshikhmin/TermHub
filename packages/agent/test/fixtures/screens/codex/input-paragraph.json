@@ -1,0 +1,10 @@
+{
+  "agent": "codex",
+  "version": "0.172.0",
+  "cols": 120,
+  "rows": 36,
+  "alt": false,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c",
+  "note": "Isolated Codex input with a blank line between description and logs; prompt was not submitted."
+}

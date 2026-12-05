@@ -1,0 +1,42 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /tmp/native-probe/project
+
+
+❯ Update the temporary probe file.
+
+⏺ Temporary probe file updated.
+
+❯ Acknowledge the second probe.
+
+⏺ Acknowledged.
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore the code and/or conversation to the point before…
+
+    Update the temporary probe file.
+    Code changes unknown
+
+    Acknowledge the second probe.
+    Code changes unknown
+
+  ❯ (current)
+
+
+
+  Enter to continue · Esc to cancel

@@ -153,6 +153,6 @@ describe('sessionFeed — активная панель на настоящем 
     expect(seen).toEqual([]);
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.reason).toBe('lookup-failed');
+    expect(r.reason).toBe('session-ended');
   });
 });

@@ -1,0 +1,42 @@
+
+  ⎿  Added allow rule Read(./probe.txt)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings [7m Status [0m  Config   Usage   Stats
+
+  Version:           2.1.332
+  Session name:      /rename to add a name
+  Session ID:        00000000-0000-4000-8000-000000000000
+  Session kind:      interactive
+  Peer address:      uds:/tmp/cc-socks/probe.sock
+  cwd:               /tmp/native-probe/project
+  Auth token:        none
+
+  Model:             sonnet (claude-sonnet-5-5)
+  Setting sources:   Project local settings, Command line arguments
+  Auto mode server:  Disabled
+  Features:          some aren't available while CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set, such as /advisor,
+                     /artifact-diagramming, /design, /design-login, /design-sync, /import, /skill-doctor:
+                     ]8;id=1jwjs5m;https://code.claude.com/docs/en/env-vars\https://code.claude.com/docs/en/env-vars]8;;\
+
+  ←/→ to switch · Esc to close
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

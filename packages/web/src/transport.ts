@@ -1,3 +1,5 @@
+import type { VoiceRequest, VoiceResult } from '@termhub/protocol/voice';
+import type { WorkbenchRequest, WorkbenchResult } from '@termhub/protocol/workbench';
 // Транспорт-абстракция дашборда и терминала: единый интерфейс поверх двух
 // реализаций — LAN (прямой REST + WS на агент, этот файл) и Relay (одно E2E
 // WS-соединение с мультиплексом терминалов, remote.ts, грузится лениво). Крипто
@@ -19,10 +21,12 @@ import type {
   ShareInfo,
 } from './api';
 import type { ActResult, ChatAction, CommandsResult, LiveResult } from '@termhub/protocol/chat';
+import type { AssetChunkResult } from '@termhub/protocol/rich';
 import { dataFrame, decodeFrame, FrameType, parseError, parseTerminalState, resizeFrame } from './ws-frames';
 
 export type { CaffeinateState, CreateSessionInput, DeviceInfo, DeviceScope, DirGroup, FileStat, ShareInfo };
 export type { DetailResult } from './api';
+export type { AssetChunkResult, RichActivity, RichAsset, RichSource } from '@termhub/protocol/rich';
 export type { ActResult, ChatAction, ChatCommand, CommandsResult, LiveResult, LiveState, ScreenState, ToolDetail } from '@termhub/protocol/chat';
 export type { FeedEntry, ToolResult, FeedFailure, FeedFailureReason, FeedOptions, FeedPage, FeedResult } from './api';
 export type { FileContent, FileEntry, TerminalMode, TerminalState };
@@ -73,6 +77,7 @@ export interface TermChannel {
 /** Транспорт: список/создание/убийство сессий, каталоги, открытие терминала. */
 export interface Transport {
   readonly mode: 'lan' | 'relay';
+  voice?(request: VoiceRequest): Promise<VoiceResult>;
   /**
    * Готовность соединения принимать запросы прямо сейчас (relay: E2E-поток
    * установлен). LAN всегда готов и это поле не объявляет — отсутствие (`undefined`)
@@ -82,6 +87,8 @@ export interface Transport {
   readonly isStreaming?: boolean;
   /** Ограничение доступа гостя (relay, после первого list); null/undefined — полный доступ. */
   readonly clientScope?: DeviceScope | null;
+  readonly clientScopeConfirmed?: boolean;
+  readonly storageKey?: string;
   list(): Promise<SessionInfo[]>;
   /** Создать сессию; резолвится ФАКТИЧЕСКИМ именем — при `autoName` агент мог добавить
    *  числовой суффикс. Старый агент имени не возвращает — тогда запрошенное (`req.name`). */
@@ -112,6 +119,7 @@ export interface Transport {
    *  вывод, diff. Отказ — значением, как у ленты. LAN — `GET /api/feed?detail=`,
    *  relay — кадр Feed с полем `detail`. */
   feedDetail(session: string, cursor: string): Promise<DetailResult>;
+  feedAsset?(session: string, cursor: string, index: number, offset?: number): Promise<AssetChunkResult>;
   /** Экран агента в панели (чат; возможность `chat`). Только чтение, своя сессия — и гостю.
    *  Отказ — значением `{ok:false}`, исключение — сбой связи (relay: срок 10 с). */
   live(session: string): Promise<LiveResult>;
@@ -153,6 +161,7 @@ export interface Transport {
   image(session: string, path: string): Promise<Blob>;
   /** Операции VCS (git/svn/hg) над папкой в пределах корня (оба режима). action —
    *  log|show|status|diff|commit; params — {root, path, rev?, file?, files?, message?}. */
+  workbench(request: WorkbenchRequest): Promise<WorkbenchResult>;
   repo<T = unknown>(action: string, params: Record<string, unknown>): Promise<T>;
   /** Файловые операции (stat-full/remove/move/copy) над файлом в пределах корня.
    *  Мутации требуют право записи (оба режима). */
@@ -343,7 +352,10 @@ class LanTermChannel implements TermChannel {
 
 /** LAN-транспорт: REST через api.ts, терминал — прямой WS. Без крипто. */
 export class LanTransport implements Transport {
+  voice(request: VoiceRequest): Promise<VoiceResult> { return api.voice(request); }
+  readonly clientScopeConfirmed = true;
   readonly mode = 'lan' as const;
+  get storageKey(): string { return `lan:${location.origin}`; }
   readonly clientScope = null; // LAN — вход по паролю, полный доступ владельца
 
   list(): Promise<SessionInfo[]> {
@@ -388,6 +400,10 @@ export class LanTransport implements Transport {
 
   feedDetail(session: string, cursor: string): Promise<DetailResult> {
     return api.feedDetail(session, cursor);
+  }
+
+  feedAsset(session: string, cursor: string, index: number, offset = 0): Promise<AssetChunkResult> {
+    return api.feedAsset(session, cursor, index, offset);
   }
 
   live(session: string): Promise<LiveResult> {
@@ -447,6 +463,10 @@ export class LanTransport implements Transport {
 
   image(session: string, path: string): Promise<Blob> {
     return api.image(session, path);
+  }
+
+  workbench(request: WorkbenchRequest): Promise<WorkbenchResult> {
+    return api.workbench(request);
   }
 
   repo<T = unknown>(action: string, params: Record<string, unknown>): Promise<T> {

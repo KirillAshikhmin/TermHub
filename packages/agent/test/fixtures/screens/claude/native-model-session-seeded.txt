@@ -1,0 +1,42 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Fable 5.2 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /tmp/native-probe/project
+
+
+❯ Update the temporary probe file.
+
+⏺ Temporary probe file updated.
+
+❯ Acknowledge the second probe.
+
+⏺ Acknowledged.
+
+❯ /model
+  ⎿  Set model to Fable 5.2 for this session only
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                            Not logged in · run /login
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ [7m [0m
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts

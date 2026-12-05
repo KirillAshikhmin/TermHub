@@ -1,0 +1,36 @@
+
+  >_ [1mOpenAI Codex[0;2m (v0.172.0)[0m
+     [2m/home/user/probe[0m
+
+
+[1m›[0m The device rejects the correct PIN.
+
+  21:41:50
+  example.devices.FanDevice
+  Authorization not confirmed — check PIN
+  21:41:49
+  Session ready
+
+  GPT-6-Astra default · /home/user/probe · Ready · Context 100% left · Context 0% used
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

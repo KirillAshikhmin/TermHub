@@ -24,6 +24,59 @@ function host(frag: DocumentFragment): HTMLElement {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe('визуализации Codex', () => {
+  const marker = 'visualize{"path":"/projects/scheme_image/мой макет.html","mode":"wide"}';
+  const render = (ref: { path: string; mode: string }) => {
+    const box = document.createElement('span');
+    box.className = 'test-visualization';
+    box.dataset.path = ref.path;
+    box.dataset.mode = ref.mode;
+    return box;
+  };
+
+  it('заменяет маркер на месте, сохраняя markdown и полный путь', () => {
+    const el = host(renderChatMarkdown(`**До**\n\n${marker}\n\nПосле`, null, render));
+    expect(el.querySelector('strong')?.textContent).toBe('До');
+    expect(el.querySelector<HTMLElement>('.test-visualization')?.dataset).toMatchObject({
+      path: '/projects/scheme_image/мой макет.html', mode: 'wide',
+    });
+    expect(el.textContent).toBe('ДоПосле');
+    expect(el.lastElementChild?.textContent).toBe('После');
+  });
+
+  it('не исполняет примеры в inline-коде, fenced-коде и ссылках', () => {
+    const el = host(renderChatMarkdown(`\`${marker}\`\n\n\`\`\`\n${marker}\n\`\`\`\n\n[${marker}](https://example.com)`, null, render));
+    expect(el.querySelector('.test-visualization')).toBeNull();
+    expect(el.querySelector('code')?.textContent).toBe(marker);
+    expect(el.querySelector('a')?.textContent).toBe(marker);
+  });
+
+  it('асинхронная подсветка кода не возвращает служебный placeholder', async () => {
+    const el = host(renderChatMarkdown(`\`\`\`json\n${marker}\n\`\`\``, null, render));
+    await import('../src/highlight');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.querySelector('code')?.textContent).toBe(`${marker}\n`);
+  });
+
+  it('маркер в подписи локальной ссылки остаётся текстом, без вложенных кнопок', () => {
+    const el = host(renderChatMarkdown(`[${marker}](/projects/example.html)`, linker(['/projects']), render));
+    expect(el.querySelector('.test-visualization')).toBeNull();
+    expect(el.querySelector('a')?.textContent).toBe(marker);
+  });
+
+  it.each(['{bad}', '{"path":"https://evil.test/x.html"}', '{"path":"/etc/passwd"}', '{"path":"/a/../b.html"}', '{"path":"/a.html","mode":"bad"}'])('сохраняет невалидный маркер %s текстом', (json) => {
+    const text = `visualize${json}`;
+    const el = host(renderChatMarkdown(text, null, render));
+    expect(el.textContent).toBe(text);
+    expect(el.querySelector('.test-visualization')).toBeNull();
+  });
+
+  it('без обработчика и при незакрытом маркере оставляет исходный текст', () => {
+    expect(host(renderChatMarkdown(marker, null)).textContent).toBe(marker);
+    expect(host(renderChatMarkdown(marker.slice(0, -1), null, render)).textContent).toBe(marker.slice(0, -1));
+  });
+});
+
 describe('пути в тексте', () => {
   it('путь внутри корня становится ссылкой на проводник, вне корня — остаётся текстом', () => {
     const el = host(renderChatMarkdown('Правка в /root/a/src/main.ts и ещё /etc/hosts.', linker(['/root/a'])));

@@ -1,3 +1,5 @@
+import type { VoiceRequest, VoiceResult } from '@termhub/protocol/voice';
+import type { WorkbenchRequest, WorkbenchResult } from '@termhub/protocol/workbench';
 // Remote-транспорт клиента: одно WS-соединение к relay, E2E-хендшейк с агентом
 // (hello → hello-ok → hello-fin → два secretstream-потока) и мультиплекс
 // терминалов по channel фрейма. Зеркало агентского RelayLink (см. agent/relay-link.ts):
@@ -249,11 +251,13 @@ export interface RelayTransportOpts {
   clientName: string;
   /** Уведомление оркестратора о статусе линка. */
   onLink?: (status: LinkStatus) => void;
+  onScope?: (scope: DeviceScope | null, changed: boolean) => void;
 }
 
 /** Remote-транспорт поверх relay с E2E до агента. */
 export class RelayTransport implements Transport {
   readonly mode = 'relay' as const;
+  get storageKey(): string { return `relay:${this.agentId}:${b64(this.identity.edPub)}`; }
 
   /** Поток E2E установлен — соединение готово принимать LIST/CREATE/KILL. */
   get isStreaming(): boolean {
@@ -262,6 +266,8 @@ export class RelayTransport implements Transport {
 
   /** Ограничение доступа этого клиента (гость), приходит с ListResult; null — полный доступ. */
   private _clientScope: DeviceScope | null = null;
+  private scopeConfirmed = false;
+  get clientScopeConfirmed(): boolean { return this.scopeConfirmed; }
   get clientScope(): DeviceScope | null {
     return this._clientScope;
   }
@@ -272,6 +278,7 @@ export class RelayTransport implements Transport {
   private readonly agentEdPub: Uint8Array;
   private readonly clientName: string;
   private readonly onLink?: (status: LinkStatus) => void;
+  private readonly onScope?: RelayTransportOpts['onScope'];
 
   private ws?: WebSocket;
   private state: LinkState = 'connecting';
@@ -356,6 +363,7 @@ export class RelayTransport implements Transport {
     this.agentEdPub = unb64(opts.agent.edPub);
     this.clientName = opts.clientName;
     this.onLink = opts.onLink;
+    this.onScope = opts.onScope;
     this.connect();
     // Возврат PWA из фона (Android усыпляет WS) / вернулась сеть — реконнектим сразу.
     document.addEventListener('visibilitychange', this.onVisible);
@@ -626,10 +634,17 @@ export class RelayTransport implements Transport {
         let sessions: SessionInfo[] = [];
         try {
           const r = frameJson<{ sessions: SessionInfo[]; scope?: DeviceScope | null }>(frame);
-          sessions = r.sessions ?? [];
-          this._clientScope = r.scope ?? null; // ограничение гостя (для read-only UI)
+          if (!Array.isArray(r.sessions)) throw new Error('Invalid session list');
+          const scope = r.scope ?? null;
+          if (scope && (typeof scope.session !== 'string' || !scope.session || typeof scope.write !== 'boolean' || typeof scope.files !== 'boolean')) throw new Error('Invalid device scope');
+          sessions = r.sessions;
+          const changed = this.scopeConfirmed && JSON.stringify(this._clientScope) !== JSON.stringify(scope);
+          const first = !this.scopeConfirmed;
+          this._clientScope = scope;
+          this.scopeConfirmed = true;
+          if (first || changed) this.onScope?.(scope, changed);
         } catch {
-          sessions = [];
+          pending.reject(new Error('Invalid session list')); return;
         }
         pending.resolve(sessions);
         return;
@@ -788,6 +803,8 @@ export class RelayTransport implements Transport {
       }
       case FrameType.LiveResult:
       case FrameType.ActResult:
+      case FrameType.VoiceResult:
+      case FrameType.WorkbenchResult:
       case FrameType.CommandsResult: {
         let r: { id?: number } & Record<string, unknown>;
         try {
@@ -900,6 +917,14 @@ export class RelayTransport implements Transport {
         return;
       }
       case FrameType.Error: {
+        try {
+          const error = frameJson<{ code?: string }>(frame);
+          if (error.code === 'revoked' || error.code === 'unauthorized') {
+            this.onLink?.('unauthorized');
+            this.close();
+            return;
+          }
+        } catch { /* malformed control error */ }
         const entry = this.terminals.get(frame.channel);
         if (!entry) {
           // Ошибка control-канала. Неудачу CREATE отклоняем в ожидающего create()
@@ -943,6 +968,7 @@ export class RelayTransport implements Transport {
     if (this.ws !== ws) return;
     this.ws = undefined;
     this.state = 'closed';
+    this.scopeConfirmed = false;
     this.encryptor = undefined;
     this.decryptor = undefined;
     clearTimeout(this.probeTimer);
@@ -1123,6 +1149,10 @@ export class RelayTransport implements Transport {
     });
   }
 
+  workbench(request: WorkbenchRequest): Promise<WorkbenchResult> {
+    return this.chatCall<WorkbenchResult>(FrameType.Workbench, 'workbench', { ...request }, 60_000);
+  }
+
   repo<T = unknown>(action: string, params: Record<string, unknown>): Promise<T> {
     if (!this.isStreaming) return Promise.reject(new Error('relay not streaming'));
     const id = ++this.repoReqId;
@@ -1167,6 +1197,10 @@ export class RelayTransport implements Transport {
       this.pendingChat.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.sendFrame(jsonFrame(type, CONTROL_CHANNEL, { id, ...payload }));
     });
+  }
+
+  voice(request: VoiceRequest): Promise<VoiceResult> {
+    return this.chatCall<VoiceResult>(FrameType.Voice, 'voice', { ...request }, request.op === 'finish' ? 55_000 : LIST_TIMEOUT_MS);
   }
 
   live(session: string): Promise<LiveResult> {
@@ -1493,6 +1527,11 @@ export class RelayTransport implements Transport {
     return this.feedFrame<FeedResult>(feedQuery(session, opts));
   }
 
+  /** Вложение: ограниченный кусок в общей очереди ленты. */
+  feedAsset(session: string, cursor: string, index: number, offset = 0): Promise<import('@termhub/protocol/rich').AssetChunkResult> {
+    return this.feedFrame(feedQuery(session, { asset: cursor, index, offset }));
+  }
+
   /** Подробности действия: тот же кадр и та же очередь «один в полёте», что у страницы —
    *  ответ тоже приезжает кадром FeedResult без id, а долг по таймауту общий. */
   feedDetail(session: string, cursor: string): Promise<DetailResult> {
@@ -1589,8 +1628,8 @@ export class RelayTransport implements Transport {
     this.pendingList = [];
     this.terminals.clear();
     const ws = this.ws;
-    this.ws = undefined;
     if (ws) {
+      this.onClose(ws);
       ws.onclose = null;
       try {
         ws.close();
@@ -1598,5 +1637,9 @@ export class RelayTransport implements Transport {
         // уже закрыт — идемпотентно
       }
     }
+    this.state = 'closed';
+    this.scopeConfirmed = false;
+    this.encryptor = undefined;
+    this.decryptor = undefined;
   }
 }

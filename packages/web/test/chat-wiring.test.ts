@@ -291,7 +291,7 @@ describe('чат: фокус в поле ввода при показе', () => 
   it('открытое окно (настройки, сведения), палитра, поле поиска и поле своего ответа фокус не теряют', async () => {
     coarse(false);
     const chat = await boot();
-    for (const cls of ['th-overlay', 'th-palette']) {
+    for (const cls of ['th-overlay', 'th-palette', 'th-visualization__menu']) {
       const layer = document.createElement('div');
       layer.className = cls;
       const input = document.createElement('input');

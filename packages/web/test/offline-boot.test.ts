@@ -1,0 +1,31 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from 'vitest';
+const mode = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock('../src/api', () => ({ api: { mode } }));
+vi.mock('../src/offline', () => ({ mountOffline: (root: HTMLElement) => { root.textContent = 'Offline reader'; return () => {}; } }));
+vi.mock('../src/projects', () => ({ mountProjects: vi.fn() }));
+vi.mock('../src/dashboard', () => ({ mountDashboard: vi.fn(), mountLogin: vi.fn(), openCreateModal: vi.fn() }));
+vi.mock('../src/diag', () => ({ mountDiag: vi.fn() }));
+vi.mock('../src/files', () => ({ mountFiles: vi.fn() }));
+vi.mock('../src/split', () => ({ mountSplit: vi.fn() }));
+vi.mock('../src/workspace', () => ({ mountWorkspace: vi.fn(), routeWorkspace: () => null }));
+vi.mock('../src/sound', () => ({ initAudioUnlock: vi.fn(), playBell: vi.fn() }));
+vi.mock('../src/ui', () => ({ dismissOverlays: vi.fn() }));
+vi.mock('../src/term-settings', () => ({ openTermSettings: vi.fn() }));
+vi.mock('../src/usage', () => ({ openUsage: vi.fn() }));
+it('cold offline route and navigation while mode is hanging do not wait for network', async () => {
+  vi.useFakeTimers();
+  document.body.innerHTML = '<div id="app"></div>';
+  history.replaceState(null, '', '/#/offline');
+  const calls = vi.spyOn(window, 'addEventListener');
+  await import('../src/main');
+  expect(document.querySelector('#app')!.textContent).toBe('Offline reader');
+  expect(mode).not.toHaveBeenCalled();
+  history.replaceState(null, '', '/#/'); window.dispatchEvent(new Event('hashchange'));
+  expect(mode).toHaveBeenCalledTimes(1);
+  history.replaceState(null, '', '/#/offline'); window.dispatchEvent(new Event('hashchange'));
+  expect(document.querySelector('#app')!.textContent).toBe('Offline reader');
+  expect(mode).toHaveBeenCalledTimes(1);
+  for (const [type, callback] of calls.mock.calls) window.removeEventListener(type, callback);
+  calls.mockRestore(); vi.clearAllTimers(); vi.useRealTimers();
+});

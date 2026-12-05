@@ -18,7 +18,7 @@ const MAX_BUFFER = 4 * 1024 * 1024;
 
 /** Что tmux печатает, когда сервера нет: «no server running on <сокет>», а при мёртвом
  *  сокете — «error connecting to <сокет> (No such file or directory)». */
-const NO_SERVER_RE = /no server running|error connecting|no such file or directory/i;
+const NO_SERVER_RE = /no server running|error connecting to [^\n]+ \((?:No such file or directory|Connection refused)\)/i;
 
 /** «Сервера нет» — не сбой, а пустой список: сессий ещё (или уже) не существует.
  *  Признак — exit 1 ВМЕСТЕ с одним из сообщений tmux: одного текста мало, под него

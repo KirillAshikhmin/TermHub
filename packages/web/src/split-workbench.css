@@ -1,0 +1,19 @@
+.th-split__body:not([data-view='term']) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+.th-split__body > .th-tabs-wrap,
+.th-split__body > .th-termbar,
+.th-split__body > .th-holowrap,
+.th-split__body .th-term__toolbar-toggle {
+  display: none !important;
+}
+.th-split__body > .th-chat,
+.th-split__body > .th-files {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.th-split__body:focus { outline: none; }

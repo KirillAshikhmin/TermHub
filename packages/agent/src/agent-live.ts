@@ -11,18 +11,26 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 import type {
   ActResult,
+  AgentActivity,
   AgentId,
   ChatAction,
   ChatFailure,
   LiveResult,
+  NativeCommand,
+  ResumeAction,
   ScreenOption,
   ScreenState,
 } from '@termhub/protocol/chat';
+import { isResumeQuery } from '@termhub/protocol/chat';
 
 import { profileOf, isTested, type AgentProfile, type NotesSign } from './agent-profiles.js';
+import type { ResumeSnapshot } from './agent-resume.js';
+import { NATIVE_SLASH, nativeCommand, readNativeReport, type NativeSnapshot } from './agent-native.js';
+import { actNative } from './agent-native-actions.js';
 import {
   readDialogSign,
   readModeName,
@@ -35,15 +43,18 @@ import {
 } from './agent-screen.js';
 import {
   codexClients,
+  forgetCodexTranscript,
   processExecutable,
+  resumeProcess,
   resolve as resolvePane,
   HEAD_BYTES,
   type TranscriptResult,
   type TranscriptSources,
 } from './agent-transcript.js';
 import { capturePane, clearBell, pasteText, sendKeys, type PaneShot } from './pane-io.js';
-import { isExistingSessionName } from './tmux-session.js';
+import { isExistingSessionName, isSessionEndedError } from './tmux-session.js';
 import { failureReason } from './tmux-run.js';
+import { structuredActivity, type ActivityPlace } from './agent-runtime.js';
 
 /** Версия и модель агента — то, чего экран не называет. */
 export interface AgentInfo {
@@ -72,15 +83,20 @@ export interface LiveSources {
   /** Сокет tmux рабочих сессий (в проде — config.TMUX_SOCKET). */
   socketName?: string;
   capture(session: string): Promise<PaneShot>;
+  /** Ограниченная история только для ответа команды-справки, никогда для клавиш меню. */
+  captureReport?(session: string): Promise<PaneShot>;
   /** `pane` — адрес из снимка: клавиши идут в панель, чей экран сверяли. */
   send(session: string, bytes: Uint8Array, pane?: string): Promise<void>;
   paste(session: string, text: string, pane?: string): Promise<void>;
   /** Погасить флаг звонка окна сессии (`clearBell`). */
   seen(session: string): Promise<void>;
   resolve(pane: string): Promise<TranscriptResult>;
+  resumeProcess?(pid: number, agent: AgentId): Promise<string | undefined>;
   /** Версия и модель: `file` — текущий файл беседы (его может ещё не быть),
    *  `command` — команда панели, `where` — панель, в которой ищется запущенная программа. */
   version(agent: AgentId, file: string | undefined, command: string, where?: VersionPlace): Promise<AgentInfo>;
+  /** Неавторитетное для клавиш наблюдение: текущий процесс и только его файл беседы. */
+  activity?(place: ActivityPlace): Promise<AgentActivity | undefined>;
   sleep(ms: number): Promise<void>;
   /** Монотонные часы, мс: по ним живёт память ключей идемпотентности. */
   now(): number;
@@ -120,12 +136,14 @@ export async function sessionLive(session: string, sources?: Partial<LiveSources
     const ctx = await look(session, src);
     if (!ctx.ok) return ctx;
     const { profile, screen } = ctx;
-    const info = await src
-      .version(ctx.agent, ctx.file, ctx.command, { pane: ctx.pane, socketName: src.socketName, home: src.home })
-      .catch((): AgentInfo => ({}));
+    const [info, activity] = await Promise.all([
+      src.version(ctx.agent, ctx.file, ctx.command, { pane: ctx.pane, socketName: src.socketName, home: src.home })
+        .catch((): AgentInfo => ({})),
+      src.activity({ agent: ctx.agent, session, pane: ctx.pane, file: ctx.file, socketName: src.socketName, home: src.home })
+        .catch(() => undefined),
+    ]);
     noteSource(session, ctx.agent, info);
-    // Экран называет модель сейчас (Codex), транскрипт — по последнему ответу.
-    const model = screen.model ?? info.model;
+    const model = screen.model ?? info.model ?? (ctx.agent === 'claude' ? claudeWelcomeModel(ctx.lines) : undefined);
     return {
       ok: true,
       agent: ctx.agent,
@@ -133,10 +151,13 @@ export async function sessionLive(session: string, sources?: Partial<LiveSources
       tested: isTested(ctx.agent, info.version),
       ...(model === undefined ? {} : { model }),
       screen,
+      ...(activity ? { activity } : {}),
       modes: profile.modes.map(({ id, label }) => ({ id, label })),
       models: profile.models.map(({ id, label }) => ({ id, label })),
+      nativeCommands: Object.keys(NATIVE_SLASH[ctx.agent]) as NativeCommand[],
     };
   } catch (err) {
+    if (isSessionEndedError(err)) return fail('session-ended', `session ${session} has ended`);
     return fail('lookup-failed', `cannot read the screen of ${session}: ${describe(err)}`);
   }
 }
@@ -171,10 +192,11 @@ export function sessionAct(session: string, action: ChatAction, sources?: Partia
         }
         return result;
       } catch (err) {
+        if (isSessionEndedError(err)) return fail('session-ended', `session ${session} has ended`);
         return fail('lookup-failed', `cannot act in ${session}: ${describe(err)}`);
       }
     });
-  const key = action.kind === 'prompt' ? action.key : undefined;
+  const key = action.kind === 'prompt' || action.kind === 'command' ? action.key : undefined;
   if (typeof key !== 'string' || key === '' || key.length > KEY_LIMIT) return job();
 
   const id = `${src.socketName ?? ''}\u0000${session}\u0000${key}`;
@@ -182,7 +204,7 @@ export function sessionAct(session: string, action: ChatAction, sources?: Partia
   for (const [known, entry] of delivered) {
     if (now - entry.at >= KEY_TTL_MS) delivered.delete(known);
   }
-  const text = action.kind === 'prompt' ? action.text : '';
+  const text = action.kind === 'prompt' ? action.text : action.kind === 'command' ? `native:${action.command}` : '';
   const known = delivered.get(id);
   if (known && known.text === text) return known.result;
   const result = job();
@@ -218,9 +240,14 @@ interface Ctx {
   agent: AgentId;
   profile: AgentProfile;
   pane: string;
+  process?: number;
+  agentProcess?: string;
   command: string;
   file: string | undefined;
   screen: ScreenState;
+  resume?: ResumeSnapshot;
+  native?: NativeSnapshot;
+  nativePinned?: boolean;
   /** Приглашение «вопрос ждёт» на этом экране: какая клавиша им названа. */
   invite: PendingInvite | undefined;
   /** Строки экрана, по которым он распознан. */
@@ -239,6 +266,7 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
   try {
     shot = await src.capture(session);
   } catch (err) {
+    if (isSessionEndedError(err)) return fail('session-ended', `session ${session} has ended`);
     return fail('lookup-failed', `cannot read the screen of ${session}: ${describe(err)}`);
   }
   const found = await src.resolve(shot.pane);
@@ -273,53 +301,125 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
   if (!profile.command.test(shot.command)) {
     return fail('no-agent', `the pane ${shot.pane} runs «${shot.command}», not ${profile.name}`);
   }
+  const scope = { session, src, agent, pane: shot.pane, process: shot.process, command: shot.command, file, profile };
+  const observed = await screenWithProcess(shot.lines, scope);
   return {
     ok: true,
-    session,
-    src,
-    agent,
-    profile,
-    pane: shot.pane,
-    command: shot.command,
-    file,
-    screen: readScreen(shot.lines, profile),
+    ...scope,
+    ...observed,
     invite: readPending(shot.lines, profile),
     lines: shot.lines,
     moved: false,
   };
 }
 
+function claudeWelcomeModel(lines: string[]): string | undefined {
+  // В новой беседе транскрипт ещё пуст. Модель указана на второй строке логотипа.
+  const rows = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, '').trim());
+  const logo = rows.findIndex((row) => /^▐▛███▛[█▌]\s+Claude Code v\d/.test(row));
+  if (logo < 0) return undefined;
+  return /^▝▜████(?:██▀|█▛▘)\s+(.+?)(?: with [\w-]+ effort)?\s+·/.exec(rows[logo + 1] ?? '')?.[1];
+}
+
 function claudeCommand(command: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(command) || /^claude\b/.test(command);
+}
+
+/** Отпечаток сохраняет пробелы, порядок и границы сообщений: равное число сообщений
+ *  не доказывает, что человек подтвердил нынешнюю очередь. Штампуется каждый снимок,
+ *  в том числе возвращаемый после Act, а не только ответ Live. */
+type ScreenScope = Pick<Ctx, 'session' | 'src' | 'agent' | 'pane' | 'process' | 'agentProcess' | 'command' | 'file' | 'profile'>;
+type ScreenRead = Pick<Ctx, 'screen' | 'resume' | 'native'>;
+
+function stampedScreen(lines: string[], ctx: ScreenScope): ScreenRead {
+  let resume: ResumeSnapshot | undefined;
+  let native: NativeSnapshot | undefined;
+  const screen = readScreen(lines, ctx.profile, (snapshot) => {
+    resume = snapshot;
+    return resumeStamp(ctx, snapshot);
+  }, (snapshot) => {
+    native = snapshot;
+    return nativeStamp(ctx, snapshot);
+  });
+  // Отпечаток префикса не доказывает скрытый хвост. Неполная очередь остаётся
+  // видимой, но управлять ею можно только в терминале самого агента.
+  if (!screen.queue?.length || screen.queue.some((item) => item.cut) ||
+    (screen.queued !== undefined && screen.queued !== screen.queue.length)) return { screen, resume, native };
+  const value = [
+    'termhub-queue-v1', ctx.src.socketName ?? '', ctx.session, ctx.pane, ctx.agent,
+    ctx.command, ctx.file ?? '', screen.kind, screen.input ?? null, screen.pending ?? false,
+    screen.queued ?? null, screen.queue.map((item) => [item.text, item.cut === true]),
+    screen.queueEdit ?? null, screen.queueSend === true,
+  ];
+  return { screen: { ...screen, queueStamp: createHash('sha256').update(JSON.stringify(value)).digest('hex') } };
+}
+
+function resumeStamp(ctx: ScreenScope, snapshot: ResumeSnapshot): string {
+  const value = [
+    'termhub-resume-v1', ctx.src.socketName ?? '', ctx.session, ctx.pane, ctx.agent,
+    ctx.command, ctx.process, ctx.agentProcess, ctx.file, snapshot,
+  ];
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function nativeStamp(ctx: ScreenScope, snapshot: NativeSnapshot): string {
+  const stable = snapshot.stampBody === undefined ? snapshot : { ...snapshot, menu: { ...snapshot.menu, body: snapshot.stampBody } };
+  return createHash('sha256').update(JSON.stringify([
+    'termhub-native-v1', ctx.src.socketName ?? '', ctx.session, ctx.pane, ctx.agent,
+    ctx.command, ctx.process, ctx.agentProcess, ctx.file, stable,
+  ])).digest('hex');
+}
+
+async function screenWithProcess(lines: string[], ctx: ScreenScope): Promise<ScreenRead & { agentProcess?: string }> {
+  const observed = stampedScreen(lines, ctx);
+  if ((!observed.resume && !observed.native) || !ctx.src.resumeProcess) return observed;
+  const agentProcess = ctx.process === undefined ? undefined
+    : await ctx.src.resumeProcess(ctx.process, ctx.agent).catch(() => undefined);
+  if (!agentProcess) return { screen: { kind: 'menu', menu: observed.screen.menu } };
+  if (observed.native) return {
+    native: observed.native,
+    screen: { ...observed.screen, native: { ...observed.native.menu, stamp: nativeStamp({ ...ctx, agentProcess }, observed.native) } },
+    agentProcess,
+  };
+  return {
+    resume: observed.resume,
+    screen: { ...observed.screen, resume: { ...observed.resume!.menu, stamp: resumeStamp({ ...ctx, agentProcess }, observed.resume!) } },
+    agentProcess,
+  };
 }
 
 /** Экран той же панели заново. Активной стала другая панель или в панели сменилась
  *  команда (агент вышел, осталась оболочка) — экран «не узнан»: сверять чужой экран и
  *  слать по нему клавиши нельзя. */
 async function peek(ctx: Ctx): Promise<ScreenState> {
+  if (ctx.nativePinned) return (await peekResume(ctx)).screen;
   const shot = await ctx.src.capture(ctx.session);
   if (shot.pane !== ctx.pane || shot.command !== ctx.command) {
     ctx.moved = true;
     return UNKNOWN;
   }
-  return readScreen(shot.lines, ctx.profile);
+  return (await screenWithProcess(shot.lines, ctx)).screen;
 }
 
-interface Seen {
-  screen: ScreenState;
+interface Seen extends ScreenRead {
   invite: PendingInvite | undefined;
   lines: string[];
 }
 
 /** То же, что `peek`, но со строками экрана и приглашением «вопрос ждёт». */
 async function peekSeen(ctx: Ctx): Promise<Seen> {
+  if (ctx.nativePinned) {
+    const view = await peekResume(ctx);
+    const lines = ctx.moved ? [] : ctx.lines;
+    return { ...view, invite: readPending(lines, ctx.profile), lines };
+  }
   const shot = await ctx.src.capture(ctx.session);
   if (shot.pane !== ctx.pane || shot.command !== ctx.command) {
     ctx.moved = true;
     return { screen: UNKNOWN, invite: undefined, lines: [] };
   }
   return {
-    screen: readScreen(shot.lines, ctx.profile),
+    ...stampedScreen(shot.lines, ctx),
     invite: readPending(shot.lines, ctx.profile),
     lines: shot.lines,
   };
@@ -355,12 +455,21 @@ function differs(a: ScreenState, b: ScreenState): boolean {
 
 async function run(ctx: Ctx, action: ChatAction): Promise<ActResult> {
   const { screen, profile } = ctx;
+  if (action.kind === 'resume') return resume(ctx, action);
+  if (action.kind === 'native') {
+    const result = await actNative(ctx, action, {
+      read: () => peekResume(ctx), send: (key) => press(ctx, key),
+      paste: (text) => ctx.src.paste(ctx.session, text, ctx.pane), sleep: ctx.src.sleep,
+    });
+    if (result.ok && result.historyChanged && ctx.agent === 'codex') forgetCodexTranscript(ctx.pane);
+    return result;
+  }
   if (action.kind === 'interrupt') {
     // На ожидании ввода прерывать нечего, а Esc там не безобиден (два подряд у Claude —
     // меню отката).
     if (screen.kind === 'idle') return done(screen);
     // Что клавиша прерывания сделает на экране, который не узнан, неизвестно.
-    if (screen.kind === 'unknown') {
+    if (screen.kind === 'unknown' || screen.menu === 'resume') {
       return fail('stale', 'agent screen is not recognized: the interrupt key is not sent blindly');
     }
     if (readDialogSign(ctx.lines, profile)?.noInterrupt === true) {
@@ -376,7 +485,16 @@ async function run(ctx: Ctx, action: ChatAction): Promise<ActResult> {
     return fail('stale', `agent screen is ${screen.kind === 'menu' ? 'a menu' : 'not recognized'}`);
   }
   switch (action.kind) {
+    case 'command':
+      return openNative(ctx, action.command);
     case 'prompt':
+      if (screen.kind === 'idle' && !screen.input) {
+        const native = nativeCommand(ctx.agent, action.text);
+        if (native) {
+          if (!await pinNativeProcess(ctx)) return fail('stale', 'the CLI process could not be identified');
+          return finishNative(ctx, native, await prompt(ctx, action));
+        }
+      }
       return prompt(ctx, action);
     case 'answer':
       return answer(ctx, action);
@@ -389,7 +507,7 @@ async function run(ctx: Ctx, action: ChatAction): Promise<ActResult> {
     case 'mode':
       return mode(ctx, action.to);
     case 'model':
-      return command(ctx, profile.commands.model, 'model');
+      return openNative(ctx, 'model');
     case 'compact':
       return command(ctx, profile.commands.compact);
     case 'take-input':
@@ -403,6 +521,190 @@ async function run(ctx: Ctx, action: ChatAction): Promise<ActResult> {
       return done(ctx.screen);
     default:
       return fail('unsupported', 'unknown action');
+  }
+}
+
+type ResumeView = { screen: ScreenState; snapshot: ResumeSnapshot; stamp: string };
+
+function resumeView({ screen, resume }: ScreenRead): ResumeView | undefined {
+  return resume && screen.resume ? { screen, snapshot: resume, stamp: screen.resume.stamp } : undefined;
+}
+
+async function peekResume(ctx: Ctx): Promise<ScreenRead> {
+  if (ctx.moved) return { screen: UNKNOWN };
+  // Сверяем процесс до снимка, по которому будет отправлена клавиша.
+  if (ctx.src.resumeProcess && ctx.process !== undefined &&
+      await ctx.src.resumeProcess(ctx.process, ctx.agent).catch(() => undefined) !== ctx.agentProcess) {
+    ctx.moved = true;
+    return { screen: UNKNOWN };
+  }
+  const shot = await ctx.src.capture(ctx.session);
+  if (shot.pane !== ctx.pane || shot.command !== ctx.command || shot.process !== ctx.process) {
+    ctx.moved = true;
+    return { screen: UNKNOWN };
+  }
+  ctx.lines = shot.lines;
+  return stampedScreen(shot.lines, ctx);
+}
+
+async function afterResumeKey(
+  ctx: Ctx, previous: ResumeView, accepts: (next: ResumeView) => boolean,
+): Promise<ResumeView | undefined> {
+  for (let i = 0; i < Math.ceil(SETTLE_MS / STEP_MS); i++) {
+    await ctx.src.sleep(STEP_MS);
+    const next = resumeView(await peekResume(ctx));
+    if (next?.stamp === previous.stamp) continue;
+    return next && accepts(next) ? next : undefined;
+  }
+  return undefined;
+}
+
+function resumeRow(snapshot: ResumeSnapshot, index: number, withGroup = true): string {
+  const { key, label, meta } = snapshot.menu.entries[index]!;
+  return JSON.stringify([key, label, meta, withGroup ? snapshot.groups[index] : undefined]);
+}
+
+function resumeMoved(from: ResumeView, to: ResumeView, target: string, allowScroll: boolean): boolean {
+  const a = from.snapshot;
+  const b = to.snapshot;
+  if (a.settings !== b.settings || a.menu.query !== b.menu.query || a.menu.canClear !== b.menu.canClear ||
+      a.total !== b.total || b.menu.entries.find((entry) => entry.selected)?.key !== target) return false;
+  if (!allowScroll && (a.first !== b.first || a.menu.entries.length !== b.menu.entries.length)) return false;
+  const firstShared = Math.max(a.first, b.first);
+  const endShared = Math.min(a.first + a.menu.entries.length, b.first + b.menu.entries.length);
+  if (firstShared >= endShared) return false;
+  for (let row = firstShared; row < endShared; row++) {
+    if (resumeRow(a, row - a.first) !== resumeRow(b, row - b.first)) return false;
+  }
+  return true;
+}
+
+function sameClaudeSearchResults(before: ResumeSnapshot, after: ResumeSnapshot): boolean {
+  // При редактировании поиска скрыты заголовки групп. Выход возвращает их и
+  // подвал навигации, сохраняя запрос, указатель и видимые строки.
+  return !after.menu.canClear && before.menu.query === after.menu.query && before.first === after.first &&
+    before.total === after.total && before.menu.entries.length === after.menu.entries.length &&
+    before.menu.entries.every((entry, index) => entry.selected === after.menu.entries[index]!.selected &&
+      resumeRow(before, index, false) === resumeRow(after, index, false));
+}
+
+async function confirmResume(ctx: Ctx, expected: ResumeView): Promise<ResumeView | undefined> {
+  const fresh = resumeView(await peekResume(ctx));
+  return fresh?.stamp === expected.stamp ? fresh : undefined;
+}
+
+function sameResumeSettings(ctx: Ctx, before: ResumeView, after: ResumeView): boolean {
+  const a = before.snapshot;
+  const b = after.snapshot;
+  // Claude скрывает область поиска на время редактирования запроса.
+  return a.settings === b.settings || (ctx.agent === 'claude' && a.menu.canClear !== b.menu.canClear);
+}
+
+async function pasteResumeQuery(ctx: Ctx, before: ResumeView, query: string): Promise<ResumeView | undefined> {
+  await ctx.src.paste(ctx.session, query, ctx.pane);
+  return afterResumeKey(ctx, before, (next) =>
+    next.snapshot.menu.query === query && next.snapshot.menu.canClear && sameResumeSettings(ctx, before, next));
+}
+
+async function escapeResumeSearch(ctx: Ctx, before: ResumeView): Promise<ResumeView | undefined> {
+  await press(ctx, '\x1b');
+  return afterResumeKey(ctx, before, (next) =>
+    next.snapshot.menu.query === '' && sameResumeSettings(ctx, before, next) &&
+    (before.snapshot.menu.query !== '' || !next.snapshot.menu.canClear));
+}
+
+const staleResume = (): ChatFailure => fail('stale', 'the conversation picker changed');
+
+async function searchResume(ctx: Ctx, current: ResumeView, query: string): Promise<ActResult> {
+  const previous = current.snapshot.menu;
+  if (previous.query === query && (query || !previous.canClear)) return done(current.screen);
+  let editable: ResumeView | undefined = current;
+  if (!query && !previous.canClear) {
+    if (ctx.agent !== 'claude') return staleResume();
+    // В списке Claude Escape закрывает меню. Вставка возвращает поле в режим поиска.
+    const editing = await pasteResumeQuery(ctx, current, previous.query);
+    editable = editing && await confirmResume(ctx, editing);
+    if (!editable) return staleResume();
+  }
+  if (editable.snapshot.menu.canClear && (!query || editable.snapshot.menu.query)) {
+    const cleared = await escapeResumeSearch(ctx, editable);
+    if (!cleared) return staleResume();
+    if (!query) return done(cleared.screen);
+    editable = await confirmResume(ctx, cleared);
+    if (!editable) return staleResume();
+  }
+  const after = await pasteResumeQuery(ctx, editable, query);
+  return after ? done(after.screen) : staleResume();
+}
+
+async function cancelResume(ctx: Ctx, current: ResumeView): Promise<ActResult> {
+  // Первый Escape может очистить запрос Claude, следующий — выйти из режима поиска.
+  for (let index = 0; index < 2 && current.snapshot.menu.canClear; index++) {
+    const cleared = await escapeResumeSearch(ctx, current);
+    if (!cleared) return staleResume();
+    const fresh = await confirmResume(ctx, cleared);
+    if (!fresh) return staleResume();
+    current = fresh;
+  }
+  if (current.snapshot.menu.canClear) return staleResume();
+  await press(ctx, '\x1b');
+  const after = await resumeClosed(ctx);
+  return after ? done(after) : staleResume();
+}
+
+async function resume(ctx: Ctx, action: ResumeAction): Promise<ActResult> {
+  const initial = resumeView(ctx);
+  if (!initial || initial.stamp !== action.stamp) return staleResume();
+  let current = await confirmResume(ctx, initial);
+  if (!current) return staleResume();
+  if (action.op === 'search') {
+    return isResumeQuery(action.query) ? searchResume(ctx, current, action.query.trim()) : fail('unsupported', 'invalid resume query');
+  }
+  if (action.op === 'cancel') return cancelResume(ctx, current);
+
+  const menu = current.snapshot.menu;
+  const selected = menu.entries.find((entry) => entry.selected);
+  if (!selected) return staleResume();
+  const start = Number(selected.key);
+  if (action.op === 'move' && action.direction !== 'up' && action.direction !== 'down') return fail('unsupported', 'invalid resume direction');
+  const target = action.op === 'select' ? Number(action.option) : start + (action.direction === 'up' ? -1 : 1);
+  if (action.op === 'select' && !menu.entries.some((entry) => entry.key === action.option)) return staleResume();
+  if (target < 1 || target > current.snapshot.total) return done(current.screen);
+  if (ctx.agent === 'claude' && menu.canClear) {
+    const before = current;
+    await press(ctx, '\x1b[B');
+    const browse = await afterResumeKey(ctx, before, (view) => sameClaudeSearchResults(before.snapshot, view.snapshot));
+    if (!browse) return staleResume();
+    current = browse;
+  }
+  const step = target > start ? 1 : -1;
+  for (let row = start; row !== target; row += step) {
+    const before = current;
+    await press(ctx, step > 0 ? '\x1b[B' : '\x1b[A');
+    const next = await afterResumeKey(ctx, before, (view) =>
+      resumeMoved(before, view, String(row + step), action.op === 'move'));
+    if (!next) return staleResume();
+    current = next;
+  }
+  if (action.op === 'move') return done(current.screen);
+
+  const fresh = await confirmResume(ctx, current);
+  if (!fresh || !fresh.snapshot.menu.entries.some((entry) =>
+    entry.selected && entry.key === action.option)) return staleResume();
+  await press(ctx, ctx.profile.keys.submit);
+  const after = await resumeClosed(ctx);
+  if (!after) return staleResume();
+  if (ctx.agent === 'codex') forgetCodexTranscript(ctx.pane);
+  return done(after);
+}
+
+async function resumeClosed(ctx: Ctx): Promise<ScreenState | undefined> {
+  for (let i = 0; i < Math.ceil(MENU_MS / STEP_MS); i++) {
+    await ctx.src.sleep(STEP_MS);
+    const { screen } = await peekResume(ctx);
+    if (ctx.moved) return;
+    if (atInput(screen)) return screen;
+    if (screen.kind !== 'unknown' && screen.menu !== 'resume') return;
   }
 }
 
@@ -457,7 +759,13 @@ async function prompt(ctx: Ctx, action: Extract<ChatAction, { kind: 'prompt' }>)
   // Отметка ставится до посылки: сорвавшаяся посылка могла дойти до панели.
   if (ctx.sent) ctx.sent.submitted = true;
   await press(ctx, queue ?? profile.keys.submit);
-  if (queue === undefined) return done((await until(ctx, (s) => !atInput(s) || !s.input)).screen);
+  if (queue === undefined) {
+    const accepts = (s: ScreenState): boolean => !atInput(s) || !s.input;
+    const after = text === '/resume'
+      ? await until(ctx, (s) => s.menu === 'resume' || (accepts(s) && s.kind !== 'unknown'), MENU_MS)
+      : await until(ctx, accepts);
+    return done(after.screen);
+  }
   // Клавиша очереди: успех — только узнанный экран со строкой ввода, и пустой. Иной экран
   // не доказывает, что сообщение встало в очередь.
   const sent = await until(ctx, (s) => atInput(s) && !s.input);
@@ -559,6 +867,9 @@ async function takeInput(ctx: Ctx): Promise<ActResult> {
  *  где очередь стала короче; иначе, отправилась ли она, не подтверждено. */
 async function sendNow(ctx: Ctx, action: Extract<ChatAction, { kind: 'send-now' }>): Promise<ActResult> {
   const { screen, profile } = ctx;
+  if (!action.stamp || action.stamp !== screen.queueStamp) {
+    return fail('stale', 'the agent queue has changed: a current queue stamp is required');
+  }
   const keys = profile.keys.sendNow;
   if (keys === undefined) return fail('unsupported', 'agent has no key to send its queue now');
   if (!atInput(screen)) return fail('stale', 'agent is not at its input line');
@@ -584,6 +895,9 @@ async function sendNow(ctx: Ctx, action: Extract<ChatAction, { kind: 'send-now' 
  *  больше нет. Затем строка стирается клавишей `clearBusy`. */
 async function unqueue(ctx: Ctx, action: Extract<ChatAction, { kind: 'unqueue' }>): Promise<ActResult> {
   const { screen, profile } = ctx;
+  if (!action.stamp || action.stamp !== screen.queueStamp) {
+    return fail('stale', 'the agent queue has changed: a current queue stamp is required');
+  }
   const key = profile.keys.unqueue;
   if (key === undefined || profile.keys.clearBusy === undefined) {
     return fail('unsupported', 'agent has no key to take a message back from its queue');
@@ -645,12 +959,70 @@ async function command(ctx: Ctx, name: string, menu?: string): Promise<ActResult
   await press(ctx, line);
   const typed = await until(ctx, (s) => s.kind === 'idle' && s.input === line);
   if (!typed.met) return fail('stale', `command ${line} did not show up in the agent input line`);
+  if (ctx.sent) ctx.sent.submitted = true;
   await press(ctx, profile.keys.submit);
   // Меню не открылось — отвечаем фактическим экраном: открылось ли, решает вызывающий.
   const after = menu
-    ? await until(ctx, (s) => s.kind === 'menu' && s.menu === menu, MENU_MS)
+    ? await until(ctx, (s) => s.kind === 'menu' && (s.menu === menu || s.native?.command === menu), MENU_MS)
     : await until(ctx, (s) => differs(s, typed.screen));
   return done(after.screen);
+}
+
+async function openNative(ctx: Ctx, name: NativeCommand): Promise<ActResult> {
+  const slash = NATIVE_SLASH[ctx.agent][name];
+  if (!slash) return fail('unsupported', 'this command is not available for this agent');
+  if (!await pinNativeProcess(ctx)) return fail('stale', 'the CLI process could not be identified');
+  const typed = ctx.agent === 'codex' && name === 'mcp' ? 'mcp verbose' : slash;
+  const result = await command(ctx, typed, ['model', 'permissions', 'tasks', 'rewind'].includes(name) ? name : undefined);
+  return finishNative(ctx, name, result);
+}
+
+async function pinNativeProcess(ctx: Ctx): Promise<boolean> {
+  if (ctx.src.resumeProcess && ctx.process !== undefined) {
+    ctx.agentProcess = await ctx.src.resumeProcess(ctx.process, ctx.agent).catch(() => undefined);
+    if (!ctx.agentProcess) return false;
+  }
+  ctx.nativePinned = true;
+  return true;
+}
+
+async function finishNative(ctx: Ctx, name: NativeCommand, result: ActResult): Promise<ActResult> {
+  if (!result.ok) return result;
+  if (name === 'new' || name === 'fork') {
+    const after = await until(ctx, (screen) => screen.kind === 'idle' && !screen.input &&
+      (name !== 'new' || !!readNativeReport(ctx.lines, ctx.agent, 'new')), MENU_MS);
+    if (!after.met) return fail('stale', 'the agent did not confirm the conversation change');
+    if (name === 'fork' && !await commandReport(ctx, name)) return fail('stale', 'the agent did not confirm the conversation branch');
+    if (ctx.agent === 'codex') forgetCodexTranscript(ctx.pane);
+    return { ok: true, screen: after.screen, historyChanged: true };
+  }
+  if (!result.screen.native && ['status', 'usage', 'context', 'mcp'].includes(name)) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const after = await peek(ctx);
+      if (ctx.moved) return fail('stale', 'the CLI process changed during the command');
+      if (after.native) return done(after);
+      if (atInput(after) && !after.input) {
+        const report = await commandReport(ctx, name);
+        if (report) return done({ ...after, native: { ...report.menu, stamp: nativeStamp(ctx, report) } });
+      }
+      await ctx.src.sleep(STEP_MS);
+    }
+  }
+  return result;
+}
+
+async function commandReport(ctx: Ctx, name: NativeCommand): Promise<NativeSnapshot | undefined> {
+  const shot = await (ctx.src.captureReport ?? ctx.src.capture)(ctx.session);
+  if (shot.pane !== ctx.pane || shot.command !== ctx.command || shot.process !== ctx.process) {
+    ctx.moved = true;
+    return;
+  }
+  if (ctx.src.resumeProcess && ctx.process !== undefined &&
+      await ctx.src.resumeProcess(ctx.process, ctx.agent).catch(() => undefined) !== ctx.agentProcess) {
+    ctx.moved = true;
+    return;
+  }
+  return readNativeReport(shot.lines, ctx.agent, name);
 }
 
 /** Режим: клавиша цикла до нужного, с проверкой экраном после каждого нажатия и не
@@ -1086,18 +1458,21 @@ function serial<T>(key: string, job: () => Promise<T>): Promise<T> {
   return next;
 }
 
-function withDefaults(over?: Partial<LiveSources>): LiveSources {
+function withDefaults(over?: Partial<LiveSources>): LiveSources & { activity: NonNullable<LiveSources['activity']> } {
   const home = over?.home ?? os.homedir();
   const socketName = over?.socketName;
   return {
     home,
     socketName,
     capture: over?.capture ?? ((session) => capturePane(session, socketName)),
+    captureReport: over?.captureReport ?? (over?.capture ? undefined : ((session) => capturePane(session, socketName, 200))),
     send: over?.send ?? ((session, bytes, pane) => sendKeys(session, socketName, bytes, pane)),
     paste: over?.paste ?? ((session, text, pane) => pasteText(session, socketName, text, pane)),
     seen: over?.seen ?? ((session) => clearBell(session, socketName)),
     resolve: over?.resolve ?? ((pane) => resolvePane(pane, { home, socketName })),
+    resumeProcess: over?.resumeProcess ?? (over?.capture ? undefined : resumeProcess),
     version: over?.version ?? agentInfo,
+    activity: over?.activity ?? structuredActivity,
     sleep: over?.sleep ?? ((ms) => new Promise((wake) => setTimeout(wake, ms))),
     now: over?.now ?? (() => performance.now()),
   };
@@ -1251,7 +1626,7 @@ async function readInfo(agent: AgentId, file: string, size: number): Promise<Age
       if (!rec) continue;
       if (agent === 'claude') {
         if (version === undefined && typeof rec.version === 'string') version = rec.version;
-        const named = rec.type === 'assistant' ? field(rec.message)?.model : undefined;
+        const named = rec.type === 'assistant' ? field(rec.message)?.model : selectedClaudeModel(rec, rows[i - 1]);
         // «<synthetic>» — запись об ошибке, а не ответ модели.
         if (model === undefined && typeof named === 'string' && !named.startsWith('<')) model = named;
       } else {
@@ -1267,6 +1642,16 @@ async function readInfo(agent: AgentId, file: string, size: number): Promise<Age
   } finally {
     await handle.close();
   }
+}
+
+function selectedClaudeModel(rec: Record<string, unknown>, previous: string | undefined): string | undefined {
+  if (rec.type !== 'user' || rec.isSidechain || typeof rec.parentUuid !== 'string') return undefined;
+  const content = field(rec.message)?.content;
+  if (typeof content !== 'string' || !content.startsWith('<local-command-stdout>Set model to ')) return undefined;
+  const command = record(previous ?? '');
+  const input = field(command?.message)?.content;
+  if (command?.type !== 'user' || command.uuid !== rec.parentUuid || typeof input !== 'string' || !input.startsWith('<command-name>/model</command-name>')) return undefined;
+  return /^<local-command-stdout>Set model to `([\w .[\]/-]{1,120})`(?: for this session only| and saved as your default for new sessions)?<\/local-command-stdout>$/.exec(content)?.[1];
 }
 
 function record(line: string): Record<string, unknown> | undefined {

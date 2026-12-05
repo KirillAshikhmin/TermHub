@@ -5,6 +5,9 @@ import { pickStrategy } from '../src/sw-strategy';
 const u = (path: string): URL => new URL(`https://host${path}`);
 
 describe('pickStrategy', () => {
+  it('sandbox-страница всегда получает HTTP CSP и никогда app-shell из кэша', () => {
+    expect(pickStrategy(u('/visualization.html?v=1'), 'navigate')).toBe('network-only');
+  });
   it('навигация (mode=navigate) → network-first', () => {
     expect(pickStrategy(u('/'), 'navigate')).toBe('network-first');
     expect(pickStrategy(u('/some/deep/route'), 'navigate')).toBe('network-first');

@@ -19,6 +19,8 @@ import { mountTerminal } from './term';
 import type { Transport } from './transport';
 import { detectGradle, knownGradle } from './ui';
 import { effectiveView, sessionInfo, wantsChat } from './view-pref';
+import type { WorkbenchView } from '@termhub/protocol/workbench';
+import { restoredViewHash } from './workbench-layout';
 
 /** Сколько ждём список сессий при входе: не ответил — открываем терминал, как раньше. */
 const ENTRY_WAIT_MS = 1500;
@@ -50,7 +52,7 @@ export function routeWorkspace(route: RemoteRoute): { session: string; tab: WsTa
 }
 
 /** Монтирует рабочее пространство сессии в root; show(tab) переключает видимость. */
-export function mountWorkspace(root: HTMLElement, session: string, transport: Transport): WorkspaceHandle {
+export function mountWorkspace(root: HTMLElement, session: string, transport: Transport, options: { initialView?: WorkbenchView } = {}): WorkspaceHandle {
   root.replaceChildren();
   setSessionDocumentTitle(session, session);
   const views = new Map<WsTab, WsView>();
@@ -107,6 +109,11 @@ export function mountWorkspace(root: HTMLElement, session: string, transport: Tr
     const seq = (showSeq += 1);
     const entry = !entered;
     entered = true;
+    if (tab === 'term' && entry && options.initialView) {
+      if (options.initialView === 'term') showNow('term');
+      else location.replace(restoredViewHash(session, options.initialView));
+      return;
+    }
     if (tab === 'term' && entry) {
       // Терминал до решения не монтируется: у сессии, открытой чатом, лишний pty-клиент
       // ни к чему. Решение — по кэшу возможностей и списка сессий, а не по сети заново.
@@ -149,7 +156,7 @@ export function mountWorkspace(root: HTMLElement, session: string, transport: Tr
           toTerm();
           return;
         }
-        const v = ensure('feed', wantsChat(session, info, chatCap ? ['chat'] : []));
+        const v = ensure('feed', (chatCap && options.initialView === 'chat') || wantsChat(session, info, chatCap ? ['chat'] : []));
         // Как у терминала: фокус — после показа и только при переходе на вкладку (повтор
         // события маршрута для активной вкладки фокус не трогает). Что и у кого не
         // отбирать, решает сам чат.

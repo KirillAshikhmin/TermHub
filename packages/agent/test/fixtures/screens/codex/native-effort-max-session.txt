@@ -1,0 +1,40 @@
+
+  >_ [1mOpenAI Codex[0;2m (v0.172.0)[0m
+     [2m/tmp/codex-native/project[0m
+
+  [1mTip:[0m Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost.
+
+[2m• [0mModel changed to gpt-6.2-astra medium for this session only
+
+[2m• [0mModel changed to gpt-6.2-astra max for this session only
+
+
+[1m›[0m [2mAsk Codex to do anything[0m
+
+  GPT-6.2-Astra max · /tmp/codex-native/project
+  [1m←[0m for agents · [1m?[0m for shortcuts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

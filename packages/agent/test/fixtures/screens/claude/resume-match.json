@@ -1,0 +1,9 @@
+{
+  "agent": "claude",
+  "version": "2.1.332",
+  "cols": 140,
+  "rows": 45,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c",
+  "note": "Conversation titles, search text, project and session metadata are synthetic."
+}

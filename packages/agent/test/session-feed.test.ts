@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { sessionFeed, type SessionFeedSources } from '../src/session-feed.js';
 import type { TranscriptResult } from '../src/agent-transcript.js';
 import { DatabaseSync } from 'node:sqlite';
+import { findSessionId } from '../src/tmux-session.js';
 
 const SESSION = 'work';
 const PANE = 'work:@1.%3';
@@ -116,6 +117,16 @@ describe('sessionFeed: файлы определителя', () => {
 });
 
 describe('sessionFeed: отказы', () => {
+  it.each(['missing', 'no-server'] as const)('завершённая сессия (%s) отличается от сбоя чтения', async (kind) => {
+    const result = await sessionFeed(SESSION, {}, {
+      activePane: async () => {
+        if (kind === 'missing') return findSessionId('$2\tother\n', SESSION);
+        throw Object.assign(new Error('tmux list-sessions failed'), { code: 1, stderr: 'no server running on /tmp/test' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'session-ended' });
+  });
+
   it('доносит причину определителя как есть, без переименования', async () => {
     const r = await sessionFeed(
       SESSION,
@@ -214,6 +225,23 @@ describe('sessionFeed: цепочка Codex', () => {
     // complete и live — как их отдал определитель, без пересчёта по цепочке.
     expect(r.complete).toBe(false);
     expect(r.live).toBe(true);
+  });
+
+  it('идентифицирует выбранный форк, даже если страница прочитана по курсору родителя', async () => {
+    const parent = codexFile(1, undefined, ['п1']);
+    const child = codexFile(0, thread(1), ['д1']);
+    const parentPage = await sessionFeed(SESSION, {}, sources(found('codex', parent, true, true)));
+    if (!parentPage.ok) throw new Error(parentPage.detail);
+    const parentCursorOnChild = await sessionFeed(SESSION, { after: parentPage.tail }, sources(found('codex', child, false, true)));
+    if (!parentCursorOnChild.ok) throw new Error(parentCursorOnChild.detail);
+    expect(parentCursorOnChild.entries).toEqual([]);
+    expect(parentCursorOnChild.tail).toBe(parentPage.tail);
+    expect(parentPage.transcript).toMatch(/^[a-f0-9]{64}$/);
+    expect(parentCursorOnChild.transcript).not.toBe(parentPage.transcript);
+
+    const childTail = await sessionFeed(SESSION, {}, sources(found('codex', child, false, true)));
+    expect(childTail).toMatchObject({ ok: true, transcript: parentCursorOnChild.transcript });
+    if (childTail.ok) expect(childTail.entries.at(-1)?.text).toBe('д1');
   });
 
   it('курсор с границы файлов не теряет позицию: страница продолжается в родителе', async () => {

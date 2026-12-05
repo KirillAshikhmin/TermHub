@@ -42,6 +42,8 @@ import { buildSessionName } from '../src/gradle.js';
 import type { TerminalHandle } from '../src/bridge.js';
 import { saveAuthorized, loadAuthorized } from '../src/config.js';
 import {
+  ASSET_BODY,
+  ASSET_BODY_JSON,
   DETAIL_BODY,
   DETAIL_BODY_JSON,
   DETAIL_CURSOR,
@@ -640,7 +642,11 @@ describe('RelayLink — обслуживание клиента', () => {
 });
 
 describe('RelayLink — мультиплекс каналов и idle-таймаут', () => {
-  it('неудачный attach терминала возвращает Error на его канал, а не оставляет клиент ждать OpenOk', async () => {
+  it.each([
+    { error: new Error('forkpty(3) failed'), type: FrameType.Error },
+    { error: Object.assign(new Error('Session not found: work'), { code: 1, stderr: "can't find session: work" }), type: FrameType.Close },
+    { error: Object.assign(new Error('tmux exited'), { status: 1, stderr: 'no server running on /tmp/test' }), type: FrameType.Close },
+  ])('attach отвечает на свой канал: $type', async ({ error, type }) => {
     const failingIdentity = generateIdentity();
     const failingId = fingerprint(failingIdentity.edPub);
     const failingLink = new RelayLink({
@@ -649,7 +655,7 @@ describe('RelayLink — мультиплекс каналов и idle-тайма
       authorized: () => loadAuthorized(),
       sessions,
       attach: (() => {
-        throw new Error('forkpty(3) failed');
+        throw error;
       }) as never,
     });
     failingLink.start();
@@ -673,9 +679,10 @@ describe('RelayLink — мультиплекс каналов и idle-тайма
 
       ws.send(enc.push(jsonFrame(FrameType.Open, 7, { session: 'work' })), { binary: true });
       const frame = decodeFrame(dec.pull(new Uint8Array((await col.next()).binary as Buffer)));
-      expect(frame.type).toBe(FrameType.Error);
+      expect(frame.type).toBe(type);
       expect(frame.channel).toBe(7);
-      expect(frameJson<{ code: string }>(frame).code).toBe('terminal-attach-failed');
+      if (type === FrameType.Error) expect(frameJson<{ code: string }>(frame).code).toBe('terminal-attach-failed');
+      else expect(frameJson<{ session: string }>(frame).session).toBe('work');
     } finally {
       await failingLink.stop();
     }
@@ -1481,6 +1488,8 @@ describe('RelayLink — объявление возможностей', () => {
 });
 
 describe('RelayLink — лента сессии через relay', () => {
+  const voiceAsked: unknown[] = [];
+
   const OWN_SESSION = 'feed-own';
   const OTHER_SESSION = 'feed-other';
   const DEVICE = 'feed-device';
@@ -1498,10 +1507,26 @@ describe('RelayLink — лента сессии через relay', () => {
   let liveAsked: string[] = [];
   let acted: { session: string; action: ChatAction }[] = [];
   let detailAsked: Array<[string, string]> = [];
+  let assetAsked: unknown[][] = [];
   let commandsAsked: string[] = [];
   let commandsVerify: boolean[] = [];
+  const workbenchAsked: unknown[] = [];
   /** Задержка ответа на экран по имени сессии: ответы приходят не в порядке запросов. */
   const liveDelay = new Map<string, number>();
+
+  it('voice enforces session and write scope before reaching native services', async () => {
+    voiceAsked.length = 0;
+    const read = await feedClient({ session: OWN_SESSION, write: false, files: false });
+    read.send(jsonFrame(FrameType.Voice, 0, { id: 600, session: OWN_SESSION, agent: 'claude', op: 'check' }));
+    expect(frameJson((await read.next())!)).toEqual({ id: 600, ok: false, reason: 'forbidden' });
+    expect(voiceAsked).toHaveLength(0);
+    const write = await feedClient({ session: OWN_SESSION, write: true, files: false });
+    write.send(jsonFrame(FrameType.Voice, 0, { id: 601, session: OTHER_SESSION, agent: 'codex', op: 'check' }));
+    expect(frameJson((await write.next())!)).toEqual({ id: 601, ok: false, reason: 'forbidden' });
+    write.send(jsonFrame(FrameType.Voice, 0, { id: 602, session: OWN_SESSION, agent: 'claude', op: 'check' }));
+    expect(frameJson((await write.next())!)).toEqual({ id: 602, ok: false, reason: 'login-expired' });
+    expect(voiceAsked).toHaveLength(1);
+  }, 25000);
 
   beforeAll(() => {
     feedIdentity = generateIdentity();
@@ -1512,6 +1537,8 @@ describe('RelayLink — лента сессии через relay', () => {
       authorized: () => loadAuthorized(),
       sessions: { list: async () => [] } as unknown as SessionService,
       socketName,
+      voice: { handle: async (owner, raw) => { voiceAsked.push({ owner, raw }); return { ok: false, reason: 'login-expired' }; }, cancelOwner: () => {}, close: () => {} },
+      workbench: async (raw) => { workbenchAsked.push(raw); return { ok: true, action: 'list', projects: [], tasks: [], workspaces: [] }; },
       feed: async (session, opts) => {
         if (crash) throw new Error('transcript vanished');
         asked.push({ session, opts: opts as Record<string, unknown> });
@@ -1535,6 +1562,7 @@ describe('RelayLink — лента сессии через relay', () => {
         detailAsked.push([session, cursor]);
         return cursor === DETAIL_CURSOR ? DETAIL_BODY : DETAIL_STALE;
       },
+      asset: async (...args) => { assetAsked.push(args); return ASSET_BODY; },
       commands: async (session, verify) => {
         if (crash) throw new Error('pane vanished');
         commandsAsked.push(session);
@@ -1564,6 +1592,7 @@ describe('RelayLink — лента сессии через relay', () => {
     liveAsked = [];
     acted = [];
     detailAsked = [];
+    assetAsked = [];
     commandsAsked = [];
     commandsVerify = [];
     liveDelay.clear();
@@ -1598,6 +1627,29 @@ describe('RelayLink — лента сессии через relay', () => {
       },
     };
   }
+
+  it('workbench owner response is correlated; a guest never reaches its handler', async () => {
+    workbenchAsked.length = 0;
+    const owner = await feedClient();
+    owner.send(jsonFrame(FrameType.Workbench, 0, { id: 28, action: 'list' }));
+    const result = await owner.next();
+    expect(result?.type).toBe(FrameType.WorkbenchResult);
+    expect(frameJson(result!)).toMatchObject({ id: 28, ok: true, action: 'list' });
+    expect(workbenchAsked).toHaveLength(1);
+    const order = Array.from({ length: 256 }, (_, i) => 'д'.repeat(160) + i);
+    const layout = { action: 'autosave-layout', order, active: order[0], views: { [order[0]]: 'chat' } };
+    owner.send(jsonFrame(FrameType.Workbench, 0, { id: 30, ...layout }));
+    expect(frameJson((await owner.next())!)).toMatchObject({ id: 30, ok: true });
+    const guest = await feedClient({ session: OWN_SESSION, write: true, files: true });
+    guest.send(jsonFrame(FrameType.Workbench, 0, { id: 29, action: 'list' }));
+    expect(frameJson((await guest.next())!)).toMatchObject({ id: 29, ok: false, reason: 'forbidden' });
+    expect(workbenchAsked).toHaveLength(2);
+    for (const action of ['autosave-status','autosave-layout','autosave-inspect','autosave-restore','autosave-dismiss']) {
+      guest.send(jsonFrame(FrameType.Workbench, 0, { id: 31, ...layout, action }));
+      expect(frameJson((await guest.next())!)).toMatchObject({ id: 31, ok: false, reason: 'forbidden' });
+    }
+    expect(workbenchAsked).toHaveLength(2);
+  }, 25000);
 
   it('владелец: на кадр Feed приходит FeedResult с тем же JSON, что и у GET /api/feed', async () => {
     const c = await feedClient();
@@ -1644,6 +1696,24 @@ describe('RelayLink — лента сессии через relay', () => {
     const refused = await c.next();
     expect(frameJson<{ ok: boolean; reason: string }>(refused!).reason).toBe('forbidden');
     expect(usageAsked).toEqual([OWN_SESSION]);
+  }, 25000);
+
+  it('asset: matches LAN bytes and denies files or foreign sessions before asset reading, including conflicting flags', async () => {
+    const guest = await feedClient({ session: OWN_SESSION, write: true, files: false });
+    for (const extra of [{ asset: '77:512', index: 2, offset: 0 }, { detail: DETAIL_CURSOR, asset: '77:512', index: 2 }]) {
+      guest.send(jsonFrame(FrameType.Feed, 0, { session: OWN_SESSION, ...extra }));
+      expect(frameJson((await guest.next())!)).toMatchObject({ ok: false, reason: 'forbidden' });
+    }
+    guest.send(jsonFrame(FrameType.Feed, 0, { session: OWN_SESSION, usage: 1, detail: DETAIL_CURSOR, asset: '77:512', index: 2 }));
+    expect(td.decode((await guest.next())!.payload)).toBe(USAGE_PAGE_JSON);
+    expect(assetAsked).toEqual([]);
+    expect(detailAsked).toEqual([]);
+    const reader = await feedClient({ session: OWN_SESSION, write: false, files: true });
+    reader.send(jsonFrame(FrameType.Feed, 0, { session: OWN_SESSION, asset: '77:512', index: 2, offset: 0 }));
+    expect(td.decode((await reader.next())!.payload)).toBe(ASSET_BODY_JSON);
+    reader.send(jsonFrame(FrameType.Feed, 0, { session: OTHER_SESSION, asset: '77:512', index: 2, offset: 0 }));
+    expect(frameJson((await reader.next())!)).toMatchObject({ ok: false, reason: 'forbidden' });
+    expect(assetAsked).toEqual([[OWN_SESSION, '77:512', 2, 0]]);
   }, 25000);
 
   it('поле detail у гостя без права files — отказ forbidden кадром ленты: вывод команд и правки ему не идут', async () => {
@@ -1854,6 +1924,23 @@ describe('RelayLink — лента сессии через relay', () => {
     c.send(jsonFrame(FrameType.Act, 0, { id: 4, session: OWN_SESSION, action: { kind: 'unqueue', queued: 1 } }));
     expect(td.decode((await c.next())!.payload)).toBe(withId(4, ACT_DONE_JSON));
     expect(acted.at(-1)).toEqual({ session: OWN_SESSION, action: { kind: 'unqueue', queued: 1 } });
+  }, 25000);
+
+  it('действия /resume требуют право записи и расшаренную сессию', async () => {
+    const action = { kind: 'resume', op: 'select', stamp: 'ab'.repeat(32), option: '1' } as const;
+    const viewer = await feedClient({ session: OWN_SESSION, write: false, files: true });
+    viewer.send(jsonFrame(FrameType.Act, 0, { id: 17, session: OWN_SESSION, action }));
+    expect(td.decode((await viewer.next())!.payload)).toBe(withId(17, CHAT_FORBIDDEN_WRITE_JSON));
+    expect(acted).toEqual([]);
+
+    const writer = await feedClient({ session: OWN_SESSION, write: true, files: false });
+    writer.send(jsonFrame(FrameType.Act, 0, { id: 18, session: OTHER_SESSION, action }));
+    expect(td.decode((await writer.next())!.payload)).toBe(withId(18, CHAT_FORBIDDEN_SESSION_JSON));
+    expect(acted).toEqual([]);
+
+    writer.send(jsonFrame(FrameType.Act, 0, { id: 19, session: OWN_SESSION, action }));
+    expect(td.decode((await writer.next())!.payload)).toBe(withId(19, ACT_DONE_JSON));
+    expect(acted).toEqual([{ session: OWN_SESSION, action }]);
   }, 25000);
 
   it('гость с полными правами: чужая и сборочная сессии — forbidden на оба кадра, экран не читается', async () => {

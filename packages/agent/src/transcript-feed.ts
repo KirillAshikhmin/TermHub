@@ -23,15 +23,22 @@
 
 import { open, type FileHandle } from 'node:fs/promises';
 
-import type { ToolDetail } from '@termhub/protocol/chat';
+import type { CodexQuestionReply, ToolDetail } from '@termhub/protocol/chat';
+import { RICH_ASSET_CHUNK, type AssetChunkResult, type RichActivity, type RichAsset, type RichSource } from '@termhub/protocol/rich';
 
 import type { AgentKind, FailureReason } from './agent-transcript.js';
+import { richRecord, richText, RICH_RECORD_LIMIT } from './transcript-rich.js';
 
 /** Агенты, чья беседа — файл строк JSON: его и читает `readFeed`. */
 export type FileAgent = Exclude<AgentKind, 'opencode'>;
 
 /** Одна запись ленты — общая форма для обоих агентов. */
 export interface FeedEntry {
+  assets?: RichAsset[];
+  sources?: RichSource[];
+  activity?: RichActivity[];
+  callId?: string;
+  resultEntry?: true;
   /** `uuid` у Claude, `payload.id` или `ordinal` у Codex, иначе смещение строки в байтах.
    *  Одна строка Claude может дать несколько записей (мышление + текст + вызов): первая
    *  берёт идентификатор строки, следующие — с суффиксом `#<номер>`. */
@@ -100,6 +107,7 @@ export interface RetainedMessage {
  *  `request_user_input` — вывод вызова; `request_user_input_async` — более поздняя запись
  *  человека `<send_user_message_question_reply>` (вывод вызова там только `{accepted}`). */
 export interface FeedQuestion {
+  id?: string;
   text: string;
   /** Короткий заголовок вопроса — у Claude и у синхронного вопроса Codex. */
   header?: string;
@@ -122,6 +130,7 @@ export interface ToolResult {
 /** Страница ленты. Поля `complete` и `live` сюда не входят: их отдаёт определитель
  *  (`resolve`), и приклеивает их тот, кто зовёт оба (`sessionFeed`). */
 export interface FeedPage {
+  questionReplies?: CodexQuestionReply[];
   ok: true;
   agent: AgentKind;
   entries: FeedEntry[];
@@ -144,7 +153,7 @@ export interface FeedFailure {
    *  цепочке, а `forbidden` — от моста relay (`doFeed`), когда гость спросил чужую
    *  сессию. Лента её не порождает, но отвечает ею тем же телом: клиент разбирает
    *  причины одним списком, и слово обязано стоять там же, где остальные. */
-  reason: FailureReason | 'cursor-stale' | 'forbidden';
+  reason: FailureReason | 'cursor-stale' | 'forbidden' | 'session-ended';
   detail: string;
 }
 
@@ -260,7 +269,7 @@ function cursorOf(raw: string, ino: number, size: number): number | null {
   if (!parts) return null;
   if (Number(parts[1]) !== ino) return null;
   const offset = Number(parts[2]);
-  return offset > size ? null : offset;
+  return !Number.isSafeInteger(offset) || offset > size ? null : offset;
 }
 
 /** `<inode>:<offset>`, а у второго и следующих действий одной строки — ещё `#<номер>`
@@ -282,7 +291,7 @@ interface Row {
   entries: FeedEntry[];
   broken: boolean;
   /** Результат вызова, если строка — вывод инструмента. */
-  result?: { id: string; mark: ToolResult };
+  results?: { id: string; mark: ToolResult }[];
   answers?: Answer[];
 }
 
@@ -325,19 +334,32 @@ async function backSlice(
       const at = seg.lastEnd >= 0 ? seg.lastEnd : from === 0 ? 0 : -1;
       if (at >= 0) {
         stepped = false;
-        if (at < end) mark = oversized(buf.subarray(at - from), agent, at, end);
+        if (at < end) {
+          const candidate = await oversizedRich(fh, buf.subarray(at - from), agent, at, end, size);
+          if (candidate !== 'pending') mark = candidate;
+        }
       }
     }
     rows = seg.rows.concat(rows);
     const atStart = from === 0;
     if (atStart || win >= WINDOW_MAX || counted(rows) >= limit) {
+      // Начало большого медиа может лежать перед обычным окном. Ищем только границу
+      // одной строки отдельным ограниченным чтением, не расширяя окно истории.
+      if (from > 0 && win >= WINDOW_MAX && counted(rows) < limit && !(await startsLine(fh, from))) {
+        const start = await recordStart(fh, from);
+        if (start !== null) {
+          const head = await window(fh, start, Math.min(size, start + OVERSIZED_HEAD));
+          const candidate = await oversizedRich(fh, head, agent, start, rows[0]?.start ?? end, size);
+          if (candidate && candidate !== 'pending' && !rows.some((row) => row.start === candidate.start) && mark?.start !== candidate.start) rows.unshift(candidate);
+        }
+      }
       const all = mark ? rows.concat(mark) : rows;
       // Строк не нашлось вовсе — окно целиком внутри одной строки длиннее своего потолка.
       // Тогда левый край просмотренного куска и есть новый курсор: страница пуста, но
       // следующий запрос начнётся за этим куском, а не на том же месте.
       return {
         rows: all,
-        atStart,
+        atStart: atStart || all[0]?.start === 0,
         atEnd: end >= size,
         firstStart: all.length > 0 ? all[0].start : from,
         lastEnd: all.length > 0 ? all[all.length - 1].end : end,
@@ -376,7 +398,8 @@ async function fwdSlice(
       // веху по её началу поставить можно. Край строки-вехи — край куска: следующая
       // страница начнётся за ним, как и после пустого шага.
       if (rows.length === 0 && !dropFirst && to < size) {
-        const mark = oversized(buf, agent, from, to);
+        const mark = await oversizedRich(fh, buf, agent, from, to, size);
+        if (mark === 'pending') return { rows: [], atStart: start === 0, atEnd: true, firstStart: start, lastEnd: start };
         if (mark) rows = [mark];
       }
       // Пусто и не дочитано до конца файла — та же строка-переросток: курсор уходит за
@@ -402,6 +425,47 @@ async function fwdSlice(
 
 /** Сколько байт начала строки-переростка смотрит `oversized`. */
 const OVERSIZED_HEAD = 64 * 1024;
+
+/** Метаданные одной строки читаются отдельным ограниченным чтением, не ростом окна. */
+async function oversizedRich(fh: FileHandle, head: Buffer, agent: FileAgent, start: number, end: number, size: number): Promise<Row | 'pending' | undefined> {
+  const line = await lineAt(fh, start, size, RICH_RECORD_LIMIT);
+  if (line && line !== 'long') {
+    const parsed = classify(line.text, agent, start);
+    if (parsed.entries.some((entry) => entry.assets?.length || entry.activity?.length || entry.sources?.length))
+      return { start, end: line.end, ...parsed };
+  }
+  const compacted = oversized(head, agent, start, end);
+  if (compacted) return compacted;
+  if (line === 'long') {
+    const callId = oversizedResultId(head, agent);
+    const entry: FeedEntry = { id: String(start), at: 0, kind: callId ? 'tool' : 'note', text: '', assets: [{ kind: 'resource', unavailable: 'too-large' }] };
+    if (callId) { entry.callId = callId; entry.resultEntry = true; entry.result = { state: 'done' }; }
+    return { start, end, broken: false, entries: [entry], ...(callId ? { results: [{ id: callId, mark: { state: 'done' as const } }] } : {}) };
+  }
+  return line === null ? 'pending' : undefined;
+}
+
+function oversizedResultId(head: Buffer, agent: FileAgent): string | undefined {
+  const text = head.toString('utf8', 0, Math.min(head.length, OVERSIZED_HEAD));
+  const resultType = agent === 'codex' ? /"type"\s*:\s*"(?:custom_tool_call_output|function_call_output)"/ : /"type"\s*:\s*"tool_result"/;
+  if (!resultType.test(text)) return undefined;
+  const value = /"(?:call_id|tool_use_id)"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)?.[1];
+  if (!value) return undefined;
+  try { const id: unknown = JSON.parse(value); return typeof id === 'string' && id.length <= 256 ? id : undefined; } catch { return undefined; }
+}
+
+async function recordStart(fh: FileHandle, at: number): Promise<number | null> {
+  const bound = Math.max(0, at - RICH_RECORD_LIMIT);
+  let end = at;
+  while (end > bound) {
+    const from = Math.max(bound, end - WINDOW_MIN);
+    const buf = await window(fh, from, end);
+    const nl = buf.lastIndexOf(10);
+    if (nl >= 0) return from + nl + 1;
+    end = from;
+  }
+  return bound === 0 ? 0 : null;
+}
 
 /** Веха по началу строки, которая в окно чтения не помещается (`head` — её первые байты,
  *  `start` — её начало, `end` — край просмотренного куска). Узнаётся одна такая строка —
@@ -476,7 +540,7 @@ function linesOf(
     const end = from + nl + 1;
     if (!(first && dropFirst)) {
       const parsed = classify(buf.toString('utf8', pos, nl), agent, start);
-      rows.push({ start, end, entries: parsed.entries, broken: parsed.broken, result: parsed.result, answers: parsed.answers });
+      rows.push({ start, end, entries: parsed.entries, broken: parsed.broken, results: parsed.results, answers: parsed.answers });
     }
     first = false;
     lastEnd = end;
@@ -503,10 +567,19 @@ function assemble(
   let taken = 0;
   let bytes = 0;
   let edge = -1;
+  const replies: CodexQuestionReply[] = [];
   for (let i = fromBack ? rows.length - 1 : 0; i >= 0 && i < rows.length; i += step) {
-    const weight = rows[i].entries.reduce((n, e) => n + weigh(e), 0);
-    if (taken > 0 && (taken + rows[i].entries.length > limit || bytes + weight > RESPONSE_LIMIT))
+    const updates: CodexQuestionReply[] = [];
+    if (agent === 'codex') for (const reply of (rows[i].answers ?? []).slice(0, QUESTION_MAX)) {
+      const target = reply.index ?? reply.key;
+      if (target === undefined || reply.call.length > 256 || (typeof target === 'string' && target.length > 256)) continue;
+      updates.push({ file: String(ino), callId: reply.call, target, answer: reply.answer.slice(0, OPTION_MAX) });
+    }
+    const weight = rows[i].entries.reduce((n, e) => n + weigh(e), 0) +
+      (updates.length ? Buffer.byteLength(JSON.stringify(updates)) : 0);
+    if ((taken > 0 || replies.length > 0) && (taken + rows[i].entries.length > limit || bytes + weight > RESPONSE_LIMIT))
       break;
+    replies.push(...updates);
     taken += rows[i].entries.length;
     bytes += weight;
     edge = i;
@@ -520,7 +593,7 @@ function assemble(
   for (let i = firstIdx; i <= lastIdx && i < rows.length; i += 1) {
     const row = rows[i];
     if (row.broken) skipped += 1;
-    if (row.entries.length === 0) continue;
+    if (row.entries.length === 0 && !(agent === 'codex' && row.answers?.length)) continue;
     if (head < 0) head = row.start;
     tail = row.end;
     // Курсор записи ставится здесь и только здесь: до страницы ни признака файла, ни
@@ -533,6 +606,7 @@ function assemble(
     for (const entry of row.entries) {
       const nth = entry.kind === 'tool' ? tools++ : 0;
       entry.cursor = nth > 0 ? `${cursor}#${nth}` : cursor;
+      for (const asset of entry.assets ?? []) if (asset.ref) asset.ref.cursor = cursor;
     }
     entries.push(...row.entries);
   }
@@ -545,6 +619,7 @@ function assemble(
     ok: true,
     agent,
     entries,
+    ...(replies.length ? { questionReplies: fromBack ? replies.reverse() : replies } : {}),
     head: `${ino}:${head < 0 ? slice.firstStart : head}`,
     tail: `${ino}:${tail < 0 ? slice.lastEnd : tail}`,
     bof: slice.atStart && firstIdx <= 0,
@@ -559,11 +634,11 @@ function markResults(rows: Row[], entries: FeedEntry[], atEnd: boolean): void {
   const marks = new Map<string, ToolResult>();
   const answers = new Map<string, Answer[]>();
   for (const row of rows) {
-    if (row.result) marks.set(row.result.id, row.result.mark);
+    for (const result of row.results ?? []) marks.set(result.id, result.mark);
     for (const answer of row.answers ?? []) answers.set(answer.call, [...(answers.get(answer.call) ?? []), answer]);
   }
   for (const entry of entries) {
-    const id = callIds.get(entry);
+    const id = callIds.get(entry) ?? (entry.resultEntry ? entry.callId : undefined);
     if (!id) continue;
     if (entry.questions) applyAnswers(entry, answers.get(id) ?? []);
     const mark = marks.get(id);
@@ -594,7 +669,7 @@ interface Parsed {
   entries: FeedEntry[];
   broken: boolean;
   /** Результат вызова, если строка — вывод инструмента. */
-  result?: { id: string; mark: ToolResult };
+  results?: { id: string; mark: ToolResult }[];
   /** Ответы на вопросы, если строка их несёт: результат вызова либо запись-ответ Codex. */
   answers?: Answer[];
 }
@@ -618,14 +693,46 @@ function classify(line: string, agent: FileAgent, offset: number): Parsed {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
     return { entries: [], broken: true };
   const rec = raw as Record<string, unknown>;
-  const result = resultOf(rec, agent);
+  const results = resultsOf(rec, agent);
   const answers = answersOf(rec, agent);
   return {
-    entries: agent === 'claude' ? fromClaude(rec, offset) : fromCodex(rec, offset),
+    entries: withRich(rec, agent, offset, agent === 'claude' ? fromClaude(rec, offset) : fromCodex(rec, offset)),
     broken: false,
-    ...(result ? { result } : {}),
+    ...(results.length ? { results } : {}),
     ...(answers.length ? { answers } : {}),
   };
+}
+
+/** Добавляет метаданные к исходной записи; результат с медиа существует и без вызова. */
+function withRich(rec: Record<string, unknown>, agent: FileAgent, offset: number, entries: FeedEntry[]): FeedEntry[] {
+  const rich = richRecord(rec, agent);
+  if (!rich.assets.length && !rich.activity.length && !rich.sources.length) return entries;
+  const payload = rec.payload as Record<string, unknown> | undefined;
+  const item = payload?.item as Record<string, unknown> | undefined;
+  const base: Base = { id: (str(rec.uuid) || str(payload?.id) || str(item?.id) || (typeof rec.ordinal === 'number' ? String(rec.ordinal) : String(offset))).slice(0, 256), at: stamp(rec.timestamp) };
+  const isHuman = agent === 'claude' ? rec.type === 'user' : payload?.role === 'user';
+  const isMessage = agent === 'claude' ? rec.type === 'user' || rec.type === 'assistant' : payload?.type === 'message';
+  const target = (call?: string): FeedEntry => {
+    const existing = call ? entries.find((e) => e.callId === call) : entries.find((e) => e.kind === 'human' || e.kind === 'agent') ?? (!isMessage ? entries[0] : undefined);
+    if (existing) return existing;
+    const entry = make(base, entries.length, call ? 'tool' : isMessage ? isHuman ? 'human' : 'agent' : 'note', '');
+    if (call) { entry.callId = call; entry.resultEntry = true; entry.result = { state: 'done' }; }
+    entries.push(entry);
+    return entry;
+  };
+  for (const part of rich.assets) {
+    const entry = target(part.callId);
+    (entry.assets ??= []).push(part.asset);
+  }
+  for (const event of rich.activity) {
+    const entry = target(event.callId);
+    (entry.activity ??= []).push(event.activity);
+    if (event.activity.kind === 'agent-message') {
+      entry.kind = 'note'; entry.note = 'agent-message'; entry.from = event.activity.author; entry.text = event.activity.text;
+    }
+  }
+  if (rich.sources.length) target().sources = rich.sources;
+  return entries;
 }
 
 /** Идентификатор вызова записи `tool` — служебный, наружу не едет: им страница сопоставляет
@@ -634,26 +741,27 @@ const callIds = new WeakMap<FeedEntry, string>();
 
 /** Исход из строки-результата: Claude — `tool_result` (`is_error`, `interrupted` сводки),
  *  Codex — `*_call_output`. Не результат — `null`. */
-function resultOf(rec: Record<string, unknown>, agent: FileAgent): { id: string; mark: ToolResult } | null {
+function resultsOf(rec: Record<string, unknown>, agent: FileAgent): { id: string; mark: ToolResult }[] {
+  const results: { id: string; mark: ToolResult }[] = [];
   if (agent === 'claude') {
-    if (rec.type !== 'user') return null;
+    if (rec.type !== 'user') return results;
     const content = (rec.message as Record<string, unknown> | undefined)?.content;
-    if (!Array.isArray(content)) return null;
+    if (!Array.isArray(content)) return results;
     for (const item of content) {
       if (item === null || typeof item !== 'object') continue;
       const block = item as Record<string, unknown>;
       if (block.type !== 'tool_result' || !str(block.tool_use_id)) continue;
       const meta = rec.toolUseResult as Record<string, unknown> | undefined;
       const stopped = meta !== null && typeof meta === 'object' && meta.interrupted === true;
-      return { id: str(block.tool_use_id), mark: claudeMark(block, stopped) };
+      results.push({ id: str(block.tool_use_id), mark: claudeMark(block, stopped) });
     }
-    return null;
+    return results;
   }
   const payload = rec.payload as Record<string, unknown> | undefined;
-  if (rec.type !== 'response_item' || !payload) return null;
-  if (payload.type !== 'function_call_output' && payload.type !== 'custom_tool_call_output') return null;
-  if (!str(payload.call_id)) return null;
-  return { id: str(payload.call_id), mark: codexMark(resultText(payload.output)) };
+  if (rec.type !== 'response_item' || !payload) return results;
+  if (payload.type !== 'function_call_output' && payload.type !== 'custom_tool_call_output') return results;
+  if (!str(payload.call_id)) return results;
+  return [{ id: str(payload.call_id), mark: codexMark(resultText(payload.output)) }];
 }
 
 function claudeMark(block: Record<string, unknown>, stopped: boolean): ToolResult {
@@ -851,7 +959,10 @@ function agentEvent(
     const launch = result as Record<string, unknown>;
     const name = cut(str(launch.description));
     if (launch.isAsync !== true || launch.status !== 'async_launched' || !name) return null;
-    return event(base, 'agent-start', name);
+    const entry = event(base, 'agent-start', name);
+    const id = str(launch.agentId).slice(0, 256);
+    if (id) entry.activity = [{ kind: 'agent', id, name, status: 'started', ...(str(launch.resolvedModel) ? { model: str(launch.resolvedModel).slice(0, 128) } : {}) }];
+    return entry;
   }
   const origin = (rec.origin ?? undefined) as Record<string, unknown> | undefined;
   const text = claudeText(message?.content);
@@ -861,6 +972,8 @@ function agentEvent(
     const entry = event(base, 'agent-message', words);
     const from = cut(str(origin.name));
     if (from) entry.from = from;
+    const author = (from || str(origin.senderTaskId) || str(origin.from)).slice(0, 256);
+    if (author) entry.activity = [{ kind: 'agent-message', author, text: clip(words, 8192).text }];
     return entry;
   }
   if (rec.isMeta === true) return null;
@@ -872,6 +985,8 @@ function agentEvent(
   const ms = Number(tagOf(notice[1], 'duration_ms'));
   if (Number.isFinite(ms) && ms > 0) entry.elapsed = Math.round(ms / 1000);
   if (done[2] !== 'finished') entry.outcome = done[2] === 'failed' ? 'failed' : 'stopped';
+  const id = tagOf(notice[1], 'task-id').slice(0, 256);
+  if (id) entry.activity = [{ kind: 'agent', id, name: entry.text, status: entry.outcome === 'failed' ? 'failed' : entry.outcome === 'stopped' ? 'interrupted' : 'completed' }];
   return entry;
 }
 
@@ -1037,6 +1152,7 @@ function asked(base: Base, index: number, name: string, input: unknown): FeedEnt
     budget -= Buffer.byteLength(clipped.text);
     if (clipped.truncated) truncated = true;
     const question: FeedQuestion = { text: clipped.text };
+    if (name === 'request_user_input' && typeof raw.id === 'string' && raw.id.length <= 256) question.id = raw.id;
     const header = short(raw.header);
     if (header) question.header = header;
     const options: NonNullable<FeedQuestion['options']> = [];
@@ -1148,7 +1264,7 @@ function applyAnswers(entry: FeedEntry, answers: Answer[]): void {
 }
 
 function callId(entry: FeedEntry, id: unknown): FeedEntry {
-  if (typeof id === 'string' && id) callIds.set(entry, id);
+  if (typeof id === 'string' && id) { callIds.set(entry, id); entry.callId = id.slice(0, 256); }
   return entry;
 }
 
@@ -1262,6 +1378,8 @@ export function weigh(entry: FeedEntry): number {
     Buffer.byteLength(entry.tool ?? '') +
     Buffer.byteLength(entry.desc ?? '') +
     Buffer.byteLength(entry.from ?? '') +
+    Buffer.byteLength(entry.callId ?? '') +
+    (entry.assets || entry.sources || entry.activity ? Buffer.byteLength(JSON.stringify({ assets: entry.assets, sources: entry.sources, activity: entry.activity })) + 96 + (entry.assets?.filter((asset) => asset.ref).length ?? 0) * 64 : 0) +
     (entry.questions ? questionWeight(entry.questions) : 0) +
     120
   );
@@ -1271,7 +1389,7 @@ export function weigh(entry: FeedEntry): number {
 function questionWeight(questions: FeedQuestion[]): number {
   let n = 16;
   for (const q of questions) {
-    n += Buffer.byteLength(q.text) + Buffer.byteLength(q.header ?? '') + 60;
+    n += Buffer.byteLength(q.text) + Buffer.byteLength(q.header ?? '') + Buffer.byteLength(q.id ?? '') + 60;
     for (const o of q.options ?? []) n += Buffer.byteLength(o.label) + Buffer.byteLength(o.hint ?? '') + 24;
     for (const a of q.answer ?? []) n += Buffer.byteLength(a) + 4;
   }
@@ -1478,6 +1596,41 @@ function codexSummary(payload: Record<string, unknown>): string {
 
 // --- подробности действия ------------------------------------------------------------------
 
+/** Только байты вложения уже привязанной беседы: ни путей клиента, ни сетевых URL. */
+export async function readAsset(file: string, agent: FileAgent, cursor: string, index: number, offset = 0): Promise<AssetChunkResult> {
+  const fail = (reason: string, detail: string): AssetChunkResult => ({ ok: false, reason, detail });
+  if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0)
+    return fail('invalid-request', 'asset index and offset must be non-negative safe integers');
+  let fh: FileHandle;
+  try { fh = await open(file, 'r'); }
+  catch (err) { return fail((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'no-transcript' : 'lookup-failed', 'asset transcript unavailable'); }
+  try {
+    const st = await fh.stat();
+    const at = /^\d+:\d+$/.test(cursor) ? cursorOf(cursor, Number(st.ino), st.size) : null;
+    if (at === null || (at > 0 && !(await startsLine(fh, at)))) return fail('cursor-stale', 'asset cursor is not from this transcript');
+    const line = await lineAt(fh, at, st.size, RICH_RECORD_LIMIT);
+    if (line === 'long') return fail('too-large', 'asset record exceeds the read limit');
+    if (!line) return fail('cursor-stale', 'asset record is unavailable');
+    const record = recordOf(line.text);
+    const part = record && richRecord(record, agent).assets.find((part) => part.index === index);
+    if (!part) return fail('asset-unavailable', 'asset index is unavailable');
+    if (part.asset.unavailable) return fail(part.asset.unavailable, 'asset is unavailable');
+    if (!part.asset.ref || (part.encoded === undefined && part.text === undefined)) return fail('asset-unavailable', 'asset has no embedded bytes');
+    const size = part.asset.size!;
+    if (offset > size) return fail('invalid-request', 'asset offset is beyond its end');
+    const end = Math.min(size, offset + RICH_ASSET_CHUNK);
+    let chunk: Buffer;
+    if (part.encoded !== undefined) {
+      // Декодируем только нужную область; начало base64 выравнивается на тройку байтов.
+      const first = Math.floor(offset / 3) * 3;
+      const encoded = part.encoded.slice(first / 3 * 4, Math.ceil(end / 3) * 4);
+      chunk = Buffer.from(encoded, 'base64').subarray(offset - first, end - first);
+    } else chunk = Buffer.from(part.text!, 'utf8').subarray(offset, end);
+    return { ok: true, mime: part.asset.mime ?? 'application/octet-stream', size, offset, data: chunk.toString('base64'), eof: end === size };
+  } catch { return fail('lookup-failed', 'asset could not be read'); }
+  finally { await fh.close(); }
+}
+
 /** Ответ на запрос подробностей: тело `ToolDetail` либо отказ ленты теми же причинами. */
 export type DetailResult =
   | ({ ok: true } & ToolDetail & { result?: ToolResult; messages?: RetainedMessage[] })
@@ -1505,6 +1658,7 @@ interface Outcome {
   /** Claude: сводка правки (`toolUseResult`) — из неё берётся diff. */
   meta?: Record<string, unknown>;
   mark: ToolResult;
+  assets?: RichAsset[];
 }
 
 /** Подробности действия по курсору записи `tool` страницы ленты: команда с выводом либо
@@ -1533,7 +1687,7 @@ export async function readDetail(file: string, agent: FileAgent, cursor: string)
     }
     const found = line === null ? null : callOf(line.text, agent, line.end, toolIndexOf(cursor));
     if (!found) return { ok: false, reason: 'cursor-stale', detail: `cursor ${cursor} is not on an action` };
-    const outcome = found.id ? await outcomeOf(fh, agent, found.id, found.end, st.size) : null;
+    const outcome = found.id ? await outcomeOf(fh, agent, found.id, found.end, st.size, Number(st.ino)) : null;
     return { ok: true, ...detailOf(agent, found, outcome) };
   } catch (e) {
     return { ok: false, reason: 'lookup-failed', detail: `cannot read ${file}: ${String(e)}` };
@@ -1576,7 +1730,7 @@ function retainedDetail(line: string): DetailResult | null {
 }
 
 /** Целая строка с `at`; `null` — строки там нет (конец файла или она ещё пишется). */
-async function lineAt(fh: FileHandle, at: number, size: number): Promise<{ text: string; end: number } | 'long' | null> {
+async function lineAt(fh: FileHandle, at: number, size: number, limit = DETAIL_LINE_LIMIT): Promise<{ text: string; end: number } | 'long' | null> {
   const parts: Buffer[] = [];
   let pos = at;
   let total = 0;
@@ -1585,6 +1739,7 @@ async function lineAt(fh: FileHandle, at: number, size: number): Promise<{ text:
     const r = await fh.read(buf, 0, buf.length, pos);
     if (r.bytesRead === 0) break;
     const nl = buf.subarray(0, r.bytesRead).indexOf(10);
+    if (total + (nl >= 0 ? nl : r.bytesRead) > limit) return 'long';
     if (nl >= 0) {
       parts.push(buf.subarray(0, nl));
       return { text: Buffer.concat(parts).toString('utf8'), end: pos + nl + 1 };
@@ -1592,7 +1747,7 @@ async function lineAt(fh: FileHandle, at: number, size: number): Promise<{ text:
     parts.push(buf.subarray(0, r.bytesRead));
     total += r.bytesRead;
     pos += r.bytesRead;
-    if (total > DETAIL_LINE_LIMIT) return 'long';
+    if (total > limit) return 'long';
   }
   return null;
 }
@@ -1638,10 +1793,12 @@ async function outcomeOf(
   id: string,
   from: number,
   size: number,
+  ino: number,
 ): Promise<Outcome | null> {
   const stop = Math.min(size, from + DETAIL_SCAN_LIMIT);
   let pos = from;
   let tail = Buffer.alloc(0);
+  let lineStart = from;
   while (pos < stop) {
     const buf = Buffer.alloc(Math.min(DETAIL_CHUNK * 4, stop - pos));
     const r = await fh.read(buf, 0, buf.length, pos);
@@ -1653,13 +1810,21 @@ async function outcomeOf(
       const text = data.toString('utf8', 0, nl);
       if (text.includes(id)) {
         const found = agent === 'claude' ? claudeOutcome(text, id) : codexOutcome(text, id);
-        if (found) return found;
+        if (found) {
+          const rec = recordOf(text);
+          const assets = rec ? richRecord(rec, agent).assets.filter((part) => part.callId === id).map((part) => part.asset) : [];
+          for (const asset of assets) if (asset.ref) asset.ref.cursor = `${ino}:${lineStart}`;
+          return { ...found, ...(assets.length ? { assets } : {}) };
+        }
       }
+      lineStart += nl + 1;
       data = data.subarray(nl + 1);
       nl = data.indexOf(10);
     }
     tail = Buffer.from(data);
   }
+  if (stop < size && oversizedResultId(tail, agent) === id)
+    return { output: '', mark: { state: 'done' }, assets: [{ kind: 'resource', unavailable: 'too-large' }] };
   return null;
 }
 
@@ -1710,7 +1875,12 @@ function codexOutcome(text: string, id: string): Outcome | null {
 
 /** Текст результата: строка либо список блоков, из которых берутся текстовые. */
 function resultText(content: unknown): string {
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') {
+    if (/^\s*[\[{]/.test(content) && /"(?:input_image|image|input_audio|audio|video|resource|resource_link)"/.test(content)) {
+      try { const parsed: unknown = JSON.parse(content); if (parsed && typeof parsed === 'object') return richText(parsed); } catch { /* Обычный вывод. */ }
+    }
+    return content;
+  }
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
   for (const item of content) {
@@ -1734,6 +1904,7 @@ function detailOf(agent: FileAgent, call: Call, outcome: Outcome | null): ToolDe
     return cut.text;
   };
   const out: ToolDetail & { result?: ToolResult } = {};
+  if (outcome?.assets?.length) out.assets = outcome.assets;
   const diff = agent === 'claude' ? claudeDiff(outcome?.meta) : patchDiff(call.input);
   if (diff.length > 0) {
     out.diff = capDiff(diff, clipped);

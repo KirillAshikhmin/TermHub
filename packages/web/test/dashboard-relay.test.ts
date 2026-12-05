@@ -23,6 +23,7 @@ const noopTermChannel: TermChannel = { write: () => {}, resize: () => {}, close:
 
 /** Transport-заглушка: list() либо отдаёт сессии, либо валится — управляется тестом. */
 class ScriptedTransport implements Transport {
+  workbench(): Promise<import('@termhub/protocol/workbench').WorkbenchResult> { return Promise.resolve({ ok: false, reason: 'unavailable', detail: 'stub' }); }
   readonly mode: 'lan' | 'relay';
   /** `false` — эмулирует relay-обрыв (транспорт знает, что не готов). `undefined` — как LAN. */
   isStreaming: boolean | undefined;

@@ -1,0 +1,42 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with high effort · API Usage Billing
+ ▝▝   ▝▝   /tmp/native-probe/project
+
+
+❯ /model
+  ⎿  Set model to Sonnet 5.5 for this session only with high effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Add allow permission rule
+
+  Permission rules are a tool name, optionally followed by a specifier in parentheses.
+
+  Rule
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ [7m [0m                                                                                                                │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  e.g., WebFetch or Bash(ls *)
+
+  Enter to continue · Esc to cancel

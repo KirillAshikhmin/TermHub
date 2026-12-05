@@ -16,6 +16,7 @@ const flush = async (): Promise<void> => {
 };
 
 const IDLE: ScreenState = { kind: 'idle' };
+const TRANSCRIPT = 'current';
 const COMMANDS: ChatCommand[] = [
   { name: 'compact', hint: 'Сжать контекст', source: 'builtin' },
   { name: 'commit', hint: 'Закоммитить', source: 'project' },
@@ -52,19 +53,23 @@ interface Fx {
   emit(): void;
 }
 
-const human = (id: string, text: string): FeedEntry => ({ id, at: 0, kind: 'human', text });
+const human = (id: string, text: string): FeedEntry => ({ id, at: Date.now(), kind: 'human', text });
 function page(entries: FeedEntry[]): FeedResult {
-  return { ok: true, agent: 'claude', entries, head: '1:0', tail: '1:9', bof: true, eof: true, skipped: 0 } as FeedResult;
+  return { ok: true, agent: 'claude', entries, head: '1:0', tail: '1:9', bof: true, eof: true, skipped: 0, transcript: TRANSCRIPT } as FeedResult;
 }
 
 function mount(
   opts: {
     scope?: unknown;
+    storageKey?: string;
+    mode?: string;
     commands?: CommandsResult | Error;
     /** Ответы на запросы списка команд по порядку (последний повторяется). */
     commandsSeq?: CommandsResult[];
     session?: string;
     spaced?: boolean;
+    context?: () => string;
+    transcript?: string;
   } = {},
 ): Fx {
   const acts: ChatAction[] = [];
@@ -96,6 +101,8 @@ function mount(
   } as unknown as LiveHandle;
   const thread = {
     entries: () => shown.value,
+    transcript: () => opts.transcript,
+    awaitingResumeTranscript: () => false,
     refresh: () => {
       refreshes.n += 1;
     },
@@ -116,6 +123,8 @@ function mount(
     },
   };
   const transport = {
+    mode: opts.mode ?? 'lan',
+    storageKey: opts.storageKey,
     clientScope: opts.scope ?? null,
     feed: vi.fn(async () => {
       const v = feedTail.value;
@@ -130,7 +139,7 @@ function mount(
     }),
     pasteFile: vi.fn(async (_b: Blob, name: string) => `/host/paste/${name}`),
     pasteImage: vi.fn(async () => '/host/paste/shot 1.png'),
-    list: vi.fn(async () => [{ name: 'work', path: '/root/a/proj', command: 'claude', title: '' }]),
+    list: vi.fn(async () => [{ name: opts.session ?? 'work', path: '/root/a/proj', command: 'claude', title: '' }]),
     dirs: vi.fn(async () => [{ root: '/root/a', dirs: [] }]),
     filesList: vi.fn(async (_root: string, sub: string) =>
       sub === 'proj'
@@ -158,6 +167,7 @@ function mount(
     transport: transport as unknown as Transport,
     live,
     thread,
+    context: opts.context,
   });
   return {
     host,
@@ -373,11 +383,12 @@ describe('отказы', () => {
     await flush();
     expect(fx.locals[0]!.state).toBe('failed');
     expect(fx.locals[0]!.note).toBe(t('chat.composer.noConnection'));
+    expect(fx.locals[0]!.actions.map((action) => action.label)).toEqual([t('chat.composer.toField')]);
     expect(fx.send.disabled).toBe(true); // поле пусто, текст жив в записи
   });
 
   it('ответа не дождались, а запрос дошёл: «Повторить» сначала перечитывает экран и ленту и второй раз не шлёт', async () => {
-    fx = mount();
+    fx = mount({ transcript: TRANSCRIPT });
     fx.shown.value = [human('old', 'раньше')];
     fx.nextAct.value = new Error('act timeout');
     type(fx, 'сделай  это\nи то');
@@ -402,7 +413,7 @@ describe('отказы', () => {
   });
 
   it('ответа не дождались, в беседе запроса нет: «Повторить» шлёт заново; такой же давний запрос доставкой не считается', async () => {
-    fx = mount();
+    fx = mount({ transcript: TRANSCRIPT });
     fx.shown.value = [human('old', 'повтори')];
     fx.nextAct.value = new Error('act timeout');
     type(fx, 'повтори');
@@ -418,7 +429,7 @@ describe('отказы', () => {
   });
 
   it('ключ попытки: первая отправка несёт key, «Повторить» после потерянного ответа шлёт тот же', async () => {
-    fx = mount();
+    fx = mount({ transcript: TRANSCRIPT });
     fx.nextAct.value = new Error('act timeout');
     type(fx, 'раз');
     key(fx, 'Enter');
@@ -441,7 +452,7 @@ describe('отказы', () => {
   });
 
   it('ответа не дождались, и ленту перечитать не удалось: «Повторить» не шлёт вслепую', async () => {
-    fx = mount();
+    fx = mount({ transcript: TRANSCRIPT });
     fx.nextAct.value = new Error('act timeout');
     type(fx, 'текст');
     key(fx, 'Enter');
@@ -911,7 +922,7 @@ describe('сверка списка команд по первому «/»', () 
 });
 
 describe('сообщение в очереди агента: «Изменить» и «Отменить»', () => {
-  const working = (over: Partial<ScreenState> = {}): ScreenState => ({ kind: 'working', input: '', ...over });
+  const working = (over: Partial<ScreenState> = {}): ScreenState => ({ kind: 'working', input: '', queueStamp: 'a'.repeat(64), ...over });
   const labels = (rec: LocalRec): string[] => rec.actions.map((a) => a.label);
   const queueUp = async (texts: string[]): Promise<void> => {
     for (const text of texts) {
@@ -935,7 +946,7 @@ describe('сообщение в очереди агента: «Изменить�
     fx.nextAct.value = { ok: true, screen: working({ queued: 1, queue: [{ text: 'первое' }], queueEdit: 'last' }), taken: 'второе' };
     fx.locals[1]!.actions[1]!.run();
     await flush();
-    expect(fx.acts.at(-1)).toEqual({ kind: 'unqueue', queued: 2 });
+    expect(fx.acts.at(-1)).toEqual({ kind: 'unqueue', stamp: 'a'.repeat(64), queued: 2 });
     expect(fx.locals[1]!.removed).toBe(true);
     expect(fx.locals[0]!.removed).toBe(false);
     expect(fx.field.value).toBe('');
@@ -955,7 +966,7 @@ describe('сообщение в очереди агента: «Изменить�
     fx.nextAct.value = { ok: true, screen: working(), taken: 'поправь\nвторую строку' };
     fx.locals[0]!.actions[0]!.run();
     await flush();
-    expect(fx.acts.at(-1)).toEqual({ kind: 'unqueue', queued: 1 });
+    expect(fx.acts.at(-1)).toEqual({ kind: 'unqueue', stamp: 'a'.repeat(64), queued: 1 });
     expect(fx.locals[0]!.removed).toBe(true);
     expect(fx.field.value).toBe('поправь\nвторую строку');
   });
@@ -1006,7 +1017,7 @@ describe('сообщение в очереди агента: «Изменить�
     expect(labels(fx.locals[1]!)).toEqual([t('chat.composer.queueSendNow')]);
     fx.locals[1]!.actions[0]!.run();
     await flush();
-    expect(fx.acts.at(-1)).toEqual({ kind: 'send-now', queued: 2 });
+    expect(fx.acts.at(-1)).toEqual({ kind: 'send-now', stamp: 'a'.repeat(64), queued: 2 });
     // Чужое сообщение в очереди — кнопка у него.
     const other = mount();
     other.screen.value = working({ queued: 1, queue: [{ text: 'из терминала' }], queueSend: true });
@@ -1125,4 +1136,184 @@ describe('сообщение в очереди агента: «Изменить�
     await flush();
     expect(fx.locals[0]).toMatchObject({ state: 'sent', removed: false, delivered: true });
   });
+});
+
+describe('widget prompt delivery',()=>{
+  it('adds visible opt-out context to ordinary sends',async()=>{
+    const fx=mount({context:()=> '\n\nWIDGET_CONTEXT'});
+    fx.composer.setText('Apply');fx.send.click();await flush();
+    expect(fx.acts).toContainEqual({kind:'prompt',text:'Apply\n\nWIDGET_CONTEXT'});
+    fx.host.querySelector<HTMLInputElement>('.th-widget-context input')!.checked=false;
+    fx.composer.setText('Plain');fx.send.click();await flush();
+    expect(fx.acts).toContainEqual({kind:'prompt',text:'Plain'});fx.composer.teardown();
+  });
+  it('keeps the draft and exposes failed external delivery for retry',async()=>{
+    const fx=mount();fx.composer.setText('Unfinished draft');fx.nextAct.value={ok:false,reason:'busy',detail:'busy'} as ActResult;
+    expect(await fx.composer.submitExternal!('Confirmed follow-up')).toBe(false);
+    expect(fx.composer.text()).toBe('Unfinished draft');expect(fx.locals[0]?.state).toBe('failed');expect(fx.locals[0]?.actions.length).toBeGreaterThan(0);
+    fx.composer.teardown();
+  });
+  it('does not send an external prompt for a read-only guest',async()=>{
+    const fx=mount({scope:{session:'work',files:true,write:false}});expect(await fx.composer.submitExternal!('No')).toBe(false);expect(fx.acts).toEqual([]);fx.composer.teardown();
+  });
+});
+
+describe('widget context and command editing',()=>{
+  it('preserves slash commands exactly',async()=>{
+    const fx=mount({context:()=> '\n\nWIDGET_CONTEXT'});fx.composer.setText('/clear');fx.send.click();await flush();
+    expect(fx.acts).toContainEqual({kind:'prompt',text:'/clear'});fx.composer.teardown();
+  });
+  it('returns the original draft and appends context once after retry editing',async()=>{
+    const fx=mount({context:()=> '\n\nWIDGET_CONTEXT'});fx.nextAct.value={ok:false,reason:'busy',detail:'busy'} as ActResult;
+    fx.composer.setText('Apply');fx.send.click();await flush();
+    fx.locals[0]!.actions.find(a=>a.label===t('chat.composer.toField'))!.run();expect(fx.composer.text()).toBe('Apply');
+    fx.nextAct.value={ok:true,screen:IDLE};fx.send.click();await flush();expect(fx.acts.at(-1)).toEqual({kind:'prompt',text:'Apply\n\nWIDGET_CONTEXT'});fx.composer.teardown();
+  });
+});
+
+
+describe('durable scoped delivery', () => {
+  it('same session on different sources keeps drafts separate', () => {
+    const a = mount({ storageKey: 'host:a' }); a.composer.setText('A draft'); a.composer.teardown();
+    const b = mount({ storageKey: 'host:b' }); expect(b.field.value).toBe(''); b.composer.setText('B draft'); b.composer.teardown();
+    const again = mount({ storageKey: 'host:a' }); expect(again.field.value).toBe('A draft'); again.composer.teardown();
+  });
+  it('reload preserves uncertain delivery and retries only explicitly with the original key', async () => {
+    const first = mount({ transcript: TRANSCRIPT }); first.nextAct.value = new Error('lost reply'); first.composer.setText('Pending task'); first.send.click(); await flush();
+    const key = first.keys[0]; expect(key).toBeTruthy(); first.composer.teardown();
+    const next = mount({ transcript: TRANSCRIPT }); await flush(); expect(next.acts).toEqual([]);
+    expect(next.locals[0]).toMatchObject({ text: 'Pending task', state: 'failed' });
+    expect(next.locals[0]!.actions[0]!.label).toBe(t('chat.composer.checkRetry'));
+    next.locals[0]!.actions[0]!.run(); await flush(); expect(next.keys).toEqual([key]); next.composer.teardown();
+    const last = mount(); expect(last.locals).toEqual([]); last.composer.teardown();
+  });
+  it('retains an uncertain old request for explicit recovery after reload without replay', async () => {
+    const first = mount({ transcript: TRANSCRIPT });
+    first.nextAct.value = new Error('lost reply');
+    first.composer.setText('Pending from prior conversation');
+    first.send.click();
+    await flush();
+    const retry = first.locals[0]!.actions.find((action) => action.label === t('chat.composer.retry'))!;
+    first.composer.conversationChanged?.();
+    retry.run();
+    await flush();
+    expect(first.acts).toHaveLength(1);
+    first.composer.teardown();
+
+    const next = mount();
+    expect(next.locals).toEqual([]);
+    expect(next.field.value).toBe('');
+    const recover = next.host.querySelector<HTMLButtonElement>('.th-composer__recovery button')!;
+    expect(recover).toBeTruthy();
+    recover.click();
+    await flush();
+    expect(next.field.value).toBe('Pending from prior conversation');
+    expect(next.acts).toEqual([]);
+    next.composer.teardown();
+
+    const last = mount();
+    expect(last.field.value).toBe('Pending from prior conversation');
+    expect(last.host.querySelector('.th-composer__recovery button')).toBeNull();
+    last.composer.teardown();
+  });
+
+  it.each([undefined, 'prior'])('ignores a late queued reply from the previous conversation (%s)', async (transcript) => {
+    const first = mount({ transcript });
+    let complete: (value: ActResult) => void = () => {};
+    first.nextAct.value = new Promise((resolve) => { complete = resolve; });
+    first.screen.value = { kind: 'working' };
+    first.composer.setText('Pending while switching');
+    first.send.click();
+    await flush();
+    first.composer.conversationChanged?.();
+    first.screen.value = IDLE;
+    complete({ ok: true, screen: { kind: 'working', queued: 1 } });
+    await flush();
+    expect(first.locals[0]!.delivered).toBe(false);
+    expect(first.refreshes.n).toBe(0);
+    first.composer.teardown();
+
+    const next = mount();
+    expect(next.locals).toEqual([]);
+    expect(next.host.querySelector('.th-composer__recovery button')).toBeTruthy();
+    next.composer.teardown();
+  });
+
+  it.each([undefined, 'prior'])('releases the old send lock without letting its reply unlock the new send (%s)', async (transcript) => {
+    const fx = mount({ transcript });
+    let finishOld: (value: ActResult) => void = () => {};
+    let finishNew: (value: ActResult) => void = () => {};
+    fx.nextAct.value = new Promise((resolve) => { finishOld = resolve; });
+    fx.composer.setText('Old request');
+    fx.send.click();
+    fx.composer.conversationChanged();
+    fx.nextAct.value = new Promise((resolve) => { finishNew = resolve; });
+    fx.composer.setText('New request');
+    expect(fx.send.disabled).toBe(false);
+    fx.send.click();
+    fx.composer.setText('Unsent draft while busy');
+    finishOld({ ok: true, screen: IDLE });
+    await flush();
+    expect(fx.send.disabled).toBe(true);
+    finishNew({ ok: true, screen: IDLE });
+    await flush();
+    expect(fx.send.disabled).toBe(false);
+    expect(fx.acts).toEqual([{ kind: 'prompt', text: 'Old request' }, { kind: 'prompt', text: 'New request' }]);
+    fx.composer.teardown();
+  });
+
+  it('a confirmed transcript message clears the pending attempt without replay', async () => {
+    const first = mount({ transcript: TRANSCRIPT }); first.nextAct.value = new Error('lost'); first.composer.setText('Done already'); first.send.click(); await flush(); first.composer.teardown();
+    const next = mount({ transcript: TRANSCRIPT }); next.feedTail.value = page([human('new', 'Done already')]);
+    next.locals[0]!.actions[0]!.run(); await flush(); expect(next.acts).toEqual([]); expect(next.locals[0]!.delivered).toBe(true); next.composer.teardown();
+  });
+  it('does not clear or send the draft when persistence is unavailable', async () => {
+    const item = mount(); item.composer.setText('Keep me');
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    item.send.click(); await flush(); expect(item.acts).toEqual([]); expect(item.field.value).toBe('Keep me');
+    spy.mockRestore(); item.composer.teardown();
+  });
+  it('legacy queue controls are hidden without a queue stamp', async () => {
+    const item = mount(); item.screen.value = { kind: 'working', queue: [{ text: 'other' }], queued: 1, queueSend: true, queueEdit: 'all' }; item.emit();
+    expect(item.locals.flatMap((record) => record.actions)).toEqual([]); item.composer.teardown();
+  });
+});
+
+
+it('an old identical message outside known IDs does not falsely confirm delivery', async () => {
+  const first = mount({ transcript: TRANSCRIPT }); first.nextAct.value = new Error('lost'); first.composer.setText('Repeated text'); first.send.click(); await flush(); first.composer.teardown();
+  const next = mount({ transcript: TRANSCRIPT }); next.feedTail.value = page([{ ...human('old-outside-window', 'Repeated text'), at: Date.now() - 600000 }]);
+  next.nextAct.value = new Error('still offline'); next.locals[0]!.actions[0]!.run(); await flush();
+  expect(next.locals[0]!.delivered).toBe(false); expect(next.locals[0]!.state).toBe('failed'); next.composer.teardown();
+});
+
+
+it('offline input remains editable and is never sent automatically on reconnect', async () => {
+  const item = mount();
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  window.dispatchEvent(new Event('offline')); item.composer.setText('Write offline');
+  expect(item.send.disabled).toBe(true); item.send.click();
+  expect(await item.composer.submitExternal!('external')).toBe(false);
+  online.mockReturnValue(true); window.dispatchEvent(new Event('online')); await flush();
+  expect(item.acts).toEqual([]); expect(item.field.value).toBe('Write offline'); expect(item.send.disabled).toBe(false);
+  online.mockRestore(); item.composer.teardown();
+});
+
+it('keeps the draft while the resume picker is open and resumes sending when it closes', async () => {
+  const fx = mount();
+  await flush();
+  fx.composer.setText('keep this draft');
+  expect(fx.send.disabled).toBe(false);
+  fx.screen.value = {
+    kind: 'menu', menu: 'resume',
+    resume: { stamp: '18'.repeat(32), query: '', canClear: false, entries: [] },
+  };
+  fx.emit();
+  expect(fx.send.disabled).toBe(true);
+  expect(await fx.composer.submitExternal!('an external prompt')).toBe(false);
+  expect(fx.acts).toEqual([]);
+  expect(fx.composer.text()).toBe('keep this draft');
+  fx.screen.value = IDLE;
+  fx.emit();
+  expect(fx.send.disabled).toBe(false);
 });

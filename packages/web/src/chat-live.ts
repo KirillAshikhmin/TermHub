@@ -5,23 +5,28 @@
 // Там же — фоновая работа агента: сколько у него фоновых агентов и команд оболочки и
 // список этих агентов (то, что агент сам рисует в подвале и под ним).
 //
-// Принцип: не узнали — молчим. На экране `unknown` и `menu` нет ни карточки, ни
-// переключателей — только окошко терминала; клавиши по догадке в сессию не идут. Любое
-// действие уходит вместе с отпечатком показанного вопроса (его считает агент), и если на
-// экране уже другое, агент отказывает `stale`.
+// Принцип: не узнали — молчим. Для неизвестного экрана и меню без своей карточки
+// открывается терминал. Ответ на вопрос и действие в меню /resume несут отпечаток
+// показанного состояния. Агент отказывает с причиной `stale`, если оно изменилось.
 import { noteOverlayClosed } from './overlay-events';
+import { NATIVE_COMMANDS } from '@termhub/protocol/chat';
 import type {
   ActResult,
   BackgroundAgent,
   ChatAction,
   LiveState,
+  NativeCommand,
+  ScreenNative,
   ScreenQuestion,
   ScreenState,
 } from '@termhub/protocol/chat';
 
 import { mountChatTerm, type ChatTermHandle } from './chat-term';
+import { mountResume } from './chat-resume';
+import { mountNative } from './chat-native';
 import { noteFailure, noteUnknown, versionNoticeDue } from './chat-health';
 import { t } from './i18n';
+import { sessionEndNotice } from './session-ended';
 import type { Transport } from './transport';
 import { iconButton, toast } from './ui';
 import { allTokens, formatElapsed, formatTokens, sessionUsage, type UsagePage } from './usage';
@@ -42,6 +47,7 @@ export interface LiveHost {
   /** Окно терминала закрылось: `byButton` — человек закрыл его сам (кнопкой окна или
    *  «Скрыть терминал»), иначе оно свернулось после узнанного экрана. */
   onTerminalClosed?: (byButton: boolean) => void;
+  onSessionEnded?: () => void;
 }
 
 export interface LiveHandle {
@@ -60,7 +66,7 @@ export interface LiveHandle {
   teardown(): void;
 }
 
-export type StateListener = (state: LiveState | null, changed: boolean) => void;
+export type StateListener = (state: LiveState | null, changed: boolean, resumed?: boolean) => void;
 
 const POLL_MS = 1000;
 /** Сколько кадров подряд должно разойтись с показанным, чтобы вид сменился: экран в миг
@@ -71,6 +77,26 @@ const USAGE_MS = 30_000;
 
 type Kind = ScreenState['kind'];
 const KNOWN: readonly Kind[] = ['idle', 'working', 'question', 'permission'];
+
+let commandSequence = 0;
+function commandKey(): string {
+  commandSequence += 1;
+  return `command-${Date.now().toString(36)}-${commandSequence.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Только точные команды без аргументов; чужие псевдонимы остаются обычным вводом. */
+function promptCommand(text: string, state: LiveState | null): NativeCommand | undefined {
+  const name = text.trim();
+  const common: Record<string, NativeCommand> = {
+    '/model': 'model', '/permissions': 'permissions', '/status': 'status', '/usage': 'usage',
+    '/context': 'context', '/rewind': 'rewind', '/mcp': 'mcp',
+  };
+  const aliases: Record<string, NativeCommand> = state?.agent === 'codex'
+    ? { '/new': 'new', '/clear': 'new', '/fork': 'fork', '/agents': 'tasks' }
+    : state?.agent === 'claude' ? { '/clear': 'new', '/branch': 'fork', '/tasks': 'tasks' } : {};
+  const command = common[name] ?? aliases[name];
+  return command && state?.nativeCommands?.includes(command) ? command : undefined;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -136,7 +162,17 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   let absent = false;
   let busy = false;
   let disposed = false;
+  const endNotice = sessionEndNotice(transport, session, () => {
+    host.onSessionEnded?.();
+    render();
+  });
   let inflight = false;
+  let actionPending = false;
+  let actionRevision = 0;
+  let retainedReport: ScreenNative | undefined;
+  let dismissedReport = '';
+  const canAct = (): boolean => !disposed && !endNotice.ended && !offline && navigator.onLine !== false && transport.isStreaming !== false
+    && (!transport.clientScope || transport.clientScope.write);
   let usage: UsagePage | null = null;
 
   // ── Разметка ─────────────────────────────────────────────────────────
@@ -162,6 +198,15 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   modeSel.addEventListener('change', () => void changeMode(modeSel.value));
   const modelBtn = button('th-live__model', '', () => void changeModel());
   modelBtn.title = t('chat.live.modelChange');
+  const commandSel = el('select', 'th-live__commands');
+  commandSel.setAttribute('aria-label', t('chat.native.commands'));
+  commandSel.addEventListener('change', () => {
+    const command = commandSel.value as NativeCommand;
+    commandSel.value = '';
+    if (!commandSel.disabled && state?.nativeCommands?.includes(command)) {
+      void ui({ kind: 'command', command, key: commandKey() });
+    }
+  });
   const ctxEl = el('span', 'th-live__ctx');
   const compactBtn = button('th-live__compact', t('chat.live.compact'), () => void ui({ kind: 'compact' }));
   compactBtn.title = t('chat.live.compactTitle');
@@ -177,7 +222,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   bgBtn.title = t('chat.live.bgOpen');
   bgBtn.setAttribute('aria-expanded', 'false');
   bgBtn.hidden = true;
-  controls.append(modeSel, modelBtn, ctxEl, agentsBtn, shellsEl, bgBtn, compactBtn, termBtn);
+  controls.append(modeSel, modelBtn, commandSel, ctxEl, agentsBtn, shellsEl, bgBtn, compactBtn, termBtn);
   // Ряд управления — над местом вопроса: карточка стоит сразу над полем ввода.
   host.question.before(controls);
 
@@ -438,8 +483,12 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     const box = el('div', 'th-live-q');
     const bar = stepsBar(q);
     if (bar) box.append(bar);
-    box.append(el('div', 'th-live-q__title', q.title));
+    if (q.permission?.tool === 'Bash') {
+      box.append(el('div', 'th-live-q__title', t('chat.live.bashPermission')));
+      if (q.title !== 'Bash command') box.append(el('div', 'th-live-q__description', q.title));
+    } else box.append(el('div', 'th-live-q__title', q.title));
     if (q.body) box.append(el('pre', 'th-live-q__body', q.body));
+    if (q.permission?.notice) box.append(el('div', 'th-live-q__notice', q.permission.notice));
     const multi = q.multi === true;
     if (multi) box.append(el('div', 'th-live-q__multi', t('chat.live.multiHint')));
     const list = el('div', 'th-live-q__opts');
@@ -497,7 +546,11 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   };
 
   // ── Отрисовка ────────────────────────────────────────────────────────
-  const needsTerminal = (k: Kind): boolean => k === 'unknown' || k === 'menu';
+  const resumeOf = (screen?: ScreenState) => screen?.kind === 'menu' && screen.menu === 'resume' ? screen.resume : undefined;
+  const needsTerminal = (screen: ScreenState): boolean =>
+    !screen.native && (screen.kind === 'unknown' || (screen.kind === 'menu' && !resumeOf(screen)));
+  let resumeCard: ReturnType<typeof mountResume> | undefined;
+  let nativeCard: ReturnType<typeof mountNative> | undefined;
 
   /** Почему открыто окно терминала — для его шапки. */
   const termReason = (): string => {
@@ -560,22 +613,26 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   const render = (): void => {
     const s = state;
     const kind = s?.screen.kind;
+    const activity = !offline && (kind === 'idle' || kind === 'working') && s?.activity
+      && Date.now() - s.activity.at < 120_000 && s.activity.at <= Date.now() + 5000 ? s.activity : undefined;
+    const displayKind = activity?.kind ?? kind;
     // Полоса состояния.
     bar.hidden = !s;
-    dot.className = `th-live__dot is-${offline ? 'offline' : (kind ?? 'unknown')}`;
+    dot.className = `th-live__dot is-${offline ? 'offline' : (displayKind ?? 'unknown')}`;
     if (!s) {
       stateEl.textContent = '';
     } else if (offline) {
       stateEl.textContent = t('chat.live.offline');
     } else {
       const label =
-        kind === 'idle' ? t('chat.live.idle')
-        : kind === 'working' ? t('chat.live.working')
+        displayKind === 'idle' ? t('chat.live.idle')
+        : displayKind === 'working' ? t('chat.live.working')
+        : displayKind === 'error' ? t('chat.live.activityError')
         : kind === 'question' || kind === 'permission' ? t('chat.live.asking')
         : kind === 'menu' ? t('chat.live.menu')
         : t('chat.live.unknown');
-      stateEl.textContent = stateText(s.screen, label);
-      stateEl.title = stateEl.textContent;
+      stateEl.textContent = activity ? label : stateText(s.screen, label);
+      stateEl.title = activity ? `${label} · ${t('chat.live.structured')} (${activity.source})` : stateEl.textContent;
     }
     const queued = !offline && s?.screen.queued ? s.screen.queued : 0;
     queuedEl.hidden = queued <= 0;
@@ -606,7 +663,18 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     modeSel.disabled = busy || offline;
     modelBtn.hidden = acting || !s;
     if (s) modelBtn.textContent = modelLabel(s);
-    modelBtn.disabled = busy || offline || working;
+    modelBtn.disabled = busy || actionPending || !canAct() || working;
+    const commands = s?.nativeCommands?.filter((command) => NATIVE_COMMANDS.includes(command)) ?? [];
+    commandSel.hidden = commands.length === 0;
+    if ([...commandSel.options].map((option) => option.value).join(',') !== ['', ...commands].join(',')) {
+      commandSel.replaceChildren(...['', ...commands].map((command) => {
+        const option = document.createElement('option');
+        option.value = command;
+        option.textContent = command ? t(`chat.native.${command}`) : t('chat.native.commands');
+        return option;
+      }));
+    }
+    commandSel.disabled = busy || actionPending || !canAct() || kind !== 'idle';
     compactBtn.hidden = acting || !s;
     compactBtn.disabled = busy || offline || working;
     ctxEl.hidden = !known;
@@ -625,7 +693,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     pendingBtn.disabled = readOnly || busy;
 
     // Карточка вопроса.
-    const q = s && (kind === 'question' || kind === 'permission') ? s.screen.question : undefined;
+    const q = s && !s.screen.native && (kind === 'question' || kind === 'permission') ? s.screen.question : undefined;
     if (!q) {
       card?.remove();
       card = null;
@@ -639,30 +707,62 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
         host.question.append(card);
       } else if (q.multi) {
         syncChecks(q);
+      } else if (q.permission?.notice) {
+        const notice = card?.querySelector('.th-live-q__notice');
+        if (notice && notice.textContent !== q.permission.notice) notice.textContent = q.permission.notice;
       }
       const off = readOnly || offline || busy;
       for (const b of cardButtons) b.disabled = off;
       for (const i of cardInputs) i.disabled = off;
     }
+    const resume = resumeOf(s?.screen);
+    if (resume) {
+      resumeCard ??= mountResume(host.question, (action) => void ui(action));
+      resumeCard.update(resume, !canAct() || busy || actionPending);
+    } else if (resumeCard) {
+      resumeCard.teardown();
+      resumeCard = undefined;
+    }
+    const native = s?.screen.native;
+    if (native && !(native.report && native.stamp === dismissedReport)) {
+      nativeCard ??= mountNative(host.question, (action) => void ui(action), () => {
+        if (!state?.screen.native?.report) return;
+        dismissedReport = state.screen.native.stamp;
+        retainedReport = undefined;
+        render();
+      });
+      nativeCard.update(native, !canAct() || busy || actionPending);
+    } else if (nativeCard) {
+      nativeCard.teardown();
+      nativeCard = undefined;
+    }
     syncTerminal();
   };
 
   // ── Состояние ────────────────────────────────────────────────────────
-  const emit = (changed: boolean): void => {
-    for (const fn of [...listeners]) fn(state, changed);
+  const emit = (changed: boolean, resumed = false): void => {
+    for (const fn of [...listeners]) fn(state, changed, resumed);
   };
 
   /** Новый кадр экрана. Кадр, разошедшийся с текущим видом (неузнанный вне эпизода,
    *  узнанный внутри), сначала только считается: вид меняет SETTLE_FRAMES таких подряд,
    *  а до того на экране остаётся прежнее состояние. `sure` — кадр, которого человек сам
    *  добивался (меню моделей по нажатию): ждать второго незачем. */
-  const apply = (next: LiveState | null, sure = false): void => {
+  const apply = (next: LiveState | null, sure = false, resumed = false): void => {
     const prev = state;
-    const needs = !!next && needsTerminal(next.screen.kind);
+    if (resumed) retainedReport = undefined;
+    if (next?.screen.native?.report) {
+      if (next.screen.native.stamp !== dismissedReport) retainedReport = next.screen.native;
+    } else if (!next || next.screen.native || next.screen.kind !== 'idle' || (prev && prev.agent !== next.agent)) {
+      retainedReport = undefined;
+    } else if (retainedReport) {
+      next = { ...next, screen: { ...next.screen, native: retainedReport } };
+    }
+    const needs = !!next && needsTerminal(next.screen);
     if (needs === episode) streak = 0;
     else {
       streak += 1;
-      if (streak < SETTLE_FRAMES && !sure) {
+      if (streak < SETTLE_FRAMES && !sure && !resumeOf(next?.screen) && !next?.screen.native) {
         // Одиночный кадр: состояние на экране прежнее, связь при этом есть.
         if (next && offline) {
           offline = false;
@@ -693,7 +793,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     }
     render();
     syncWarn();
-    emit(prev?.screen.kind !== next?.screen.kind || (prev === null) !== (next === null));
+    emit(prev?.screen.kind !== next?.screen.kind || (prev === null) !== (next === null), resumed);
   };
 
   const shown = (): boolean => {
@@ -708,12 +808,14 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   };
 
   const poll = async (): Promise<void> => {
-    if (disposed || inflight) return;
+    if (disposed || endNotice.ended || inflight || actionPending) return;
+    const revision = actionRevision;
     if (!usageAnswered) void loadUsage();
     inflight = true;
     try {
       const res = await transport.live(session);
-      if (disposed) return;
+      if (disposed || endNotice.ended || revision !== actionRevision) return;
+      if (!res.ok && res.reason === 'session-ended') { endNotice.show(); return; }
       const was = absent;
       absent = !res.ok && res.reason === 'no-agent';
       if (res.ok) apply(res);
@@ -725,7 +827,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
       // нет» подписчики узнают всё равно сразу.
       if (absent !== was) emit(false);
     } catch {
-      if (!disposed) setOffline();
+      if (!disposed && !endNotice.ended && revision === actionRevision) setOffline();
     } finally {
       inflight = false;
     }
@@ -737,7 +839,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   let usageAnswered = false;
   let usageInflight = false;
   const loadUsage = async (): Promise<void> => {
-    if (usageInflight) return;
+    if (disposed || endNotice.ended || usageInflight) return;
     usageInflight = true;
     try {
       const res = await sessionUsage(transport, session);
@@ -752,18 +854,52 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     }
   };
 
-  const act = async (action: ChatAction): Promise<ActResult> => {
+  const act = async (request: ChatAction): Promise<ActResult> => {
+    if (endNotice.ended) return { ok: false, reason: 'session-ended', detail: `session ${session} has ended` };
+    const command = request.kind === 'prompt' ? promptCommand(request.text, state) : undefined;
+    const action: ChatAction = request.kind === 'prompt' && command
+      ? { kind: 'command', command, key: request.key ?? commandKey() } : request;
+    const isResume = action.kind === 'resume';
+    const isNative = action.kind === 'native';
+    const isCommand = action.kind === 'command';
+    const affectsMenu = isResume || isNative || isCommand || (action.kind === 'prompt' && action.text.trim() === '/resume');
+    const revision = actionRevision;
+    if (affectsMenu && (!canAct() || actionPending)) {
+      return { ok: false, reason: 'stale', detail: t(isResume ? 'chat.resume.stale' : 'chat.native.stale') };
+    }
+    if (isResume && resumeOf(state?.screen)?.stamp !== action.stamp) {
+      return { ok: false, reason: 'stale', detail: t('chat.resume.stale') };
+    }
+    const native = state?.screen.native;
+    if ((isNative && (native?.stamp !== action.stamp || native?.report))
+      || (isCommand && (!state?.nativeCommands?.includes(action.command) || state.screen.kind !== 'idle'))) {
+      return { ok: false, reason: 'stale', detail: t('chat.native.stale') };
+    }
+    if (affectsMenu) {
+      actionRevision += 1;
+      actionPending = true;
+      if (isCommand) { dismissedReport = ''; retainedReport = undefined; }
+      render();
+    }
     let res: ActResult;
     try {
       res = await transport.act(session, action);
     } catch (e) {
-      setOffline();
+      if (affectsMenu || revision === actionRevision) setOffline();
       throw e;
+    } finally {
+      if (affectsMenu) {
+        actionPending = false;
+        if (!disposed) render();
+      }
     }
-    if (disposed) return res;
+    if (disposed || endNotice.ended || (!affectsMenu && revision !== actionRevision)) return res;
+    if (!res.ok && res.reason === 'session-ended') { endNotice.show(); return res; }
     if (res.ok) {
-      // Меню моделей человек открыл сам — окно встаёт сразу, без второго кадра.
-      if (state) apply({ ...state, screen: res.screen }, action.kind === 'model' && res.screen.kind === 'menu');
+      const sure = res.historyChanged === true || affectsMenu || (action.kind === 'model' && res.screen.kind === 'menu')
+        || !!resumeOf(res.screen) || !!res.screen.native;
+      if (state) apply({ ...state, screen: res.screen }, sure, res.historyChanged === true || (isResume && action.op === 'select'));
+      else if (affectsMenu) void poll();
     } else if (res.reason === 'stale') {
       void poll();
     } else if (res.reason === 'unsupported' && state) {
@@ -774,12 +910,14 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
 
   /** Действие по нажатию: одно за раз, отказ — тостом. Возвращает ответ или null. */
   const ui = async (action: ChatAction): Promise<ActResult | null> => {
-    if (busy || readOnly) return null;
+    if (busy || actionPending || !canAct()) return null;
     busy = true;
     render();
     try {
       const res = await act(action);
-      if (!res.ok) toast(res.reason === 'stale' ? t('chat.live.stale') : res.detail || t('chat.live.actFailed'), 'error');
+      if (!res.ok && res.reason !== 'session-ended') toast(res.reason === 'stale' ? t(action.kind === 'resume' ? 'chat.resume.stale'
+        : action.kind === 'native' || action.kind === 'command' ? 'chat.native.stale' : 'chat.live.stale')
+        : res.detail || t('chat.live.actFailed'), 'error');
       return res;
     } catch {
       toast(t('chat.live.actFailed'), 'error');
@@ -801,8 +939,8 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   };
 
   const changeModel = async (): Promise<void> => {
-    // Агент открывает своё меню моделей; выбор делается в нём — в окошке терминала.
-    const res = await ui({ kind: 'model', to: '' });
+    const res = await ui(state?.nativeCommands?.includes('model')
+      ? { kind: 'command', command: 'model', key: commandKey() } : { kind: 'model', to: '' });
     if (res?.ok && res.screen.kind !== 'menu' && state) {
       toast(t('chat.live.modelNoMenu'), 'error');
       noteFailure(session, 'model', state.agent, state.version);
@@ -819,6 +957,8 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     if (shown()) void poll();
   };
   document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('online', render);
+  window.addEventListener('offline', render);
   if (shown()) void poll();
 
   return {
@@ -832,9 +972,14 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     },
     teardown: () => {
       disposed = true;
+      endNotice.dispose();
       clearInterval(timer);
       clearInterval(usageTimer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', render);
+      window.removeEventListener('offline', render);
+      resumeCard?.teardown();
+      nativeCard?.teardown();
       term.teardown();
       closeSheet();
       sheet.remove();

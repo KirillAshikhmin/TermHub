@@ -11,7 +11,8 @@ import { setSessionDocumentTitle } from './document-title';
 import type { TermConnState, Transport } from './transport';
 import { hasServerPicker, iconButton, openServerPicker, renderMenu, sortSelect, svgIcon, toast } from './ui';
 import { openRenameModal, renderSessionCard } from './dashboard';
-import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder } from './session-sort';
+import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder, writeSortMode } from './session-sort';
+import { clearRestoredOrder, readRestoredOrder } from './workbench-layout';
 import { activity } from './activity';
 import { sessionByOutput, sessionTitleText, sessionWorking } from './session-status';
 import {
@@ -137,7 +138,7 @@ export function mountSessionBar(opts: {
       else await tabs.refresh();
     },
     onCreate: opts.onCreate,
-    onCurrentTitle: (title) => setSessionDocumentTitle(title, opts.current),
+    onCurrentTitle: (title) => { if (!bar.closest('.th-split__body')) setSessionDocumentTitle(title, opts.current); },
   });
   // Место под «⋮» (показать свёрнутую полосу разделов): в шапке, а не поверх содержимого.
   const toggleSlot = document.createElement('span');
@@ -255,6 +256,7 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
   // Порядок общий с дашбордом (session-sort): «третья сверху» означает одно и то же
   // на главной, в панели и в полосе вкладок.
   let sortMode = readSortMode();
+  const currentSort = (): typeof sortMode => readRestoredOrder(opts.transport) ? 'manual' : sortMode;
 
   const panel = document.createElement('div');
   panel.className = 'th-spanel';
@@ -269,7 +271,8 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
   panelTitle.textContent = t('term.tabs');
   sortBar.append(
     panelTitle,
-    sortSelect(readSortMode(), (mode) => {
+    sortSelect(currentSort(), (mode) => {
+      clearRestoredOrder(opts.transport);
       sortMode = mode;
       buildPanelRows();
       render(latest); // полоса вкладок идёт в том же порядке
@@ -377,6 +380,8 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
     return items;
   };
   const onKeyDown = (e: KeyboardEvent): void => {
+    // Скрытая шапка встроенного вида не управляет всем окном split.
+    if (wrap.closest('.th-split__body')) return;
     if (e.key === 'Escape' && panelOpen) {
       e.preventDefault();
       closePanel();
@@ -425,11 +430,15 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
       : [{ name: opts.current, bell: false, title: '', path: '', command: '', activityTs: now, attached: 0 }, ...latest];
     const guest = opts.transport.clientScope != null;
     // Тот же вид, что на главной: по проектам, с заголовками групп.
-    const shown = groupSessions(sortSessions(rows, sortMode, bellUnseen, readManualOrder()));
+    const restored = readRestoredOrder(opts.transport);
+    const sortedRows = sortSessions(rows, currentSort(), bellUnseen, restored ?? readManualOrder());
+    const shown = restored ? sortedRows : groupSessions(sortedRows);
     const visible = shown.map((x) => x.name);
     const cardOf = new Map<string, HTMLElement>();
     const move = (name: string, delta: -1 | 1): void => {
-      writeManualOrder(moveInOrder(readManualOrder(), visible, name, delta));
+      const order = readRestoredOrder(opts.transport) ?? readManualOrder();
+      clearRestoredOrder(opts.transport); sortMode = 'manual'; writeSortMode('manual');
+      writeManualOrder(moveInOrder(order, visible, name, delta));
       buildPanelRows();
       render(latest); // полоса вкладок идёт в том же порядке
     };
@@ -454,8 +463,8 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
                 void refresh();
                 if (panelOpen) buildPanelRows();
               }),
-        onMoveUp: guest || sortMode !== 'manual' ? undefined : () => move(s.name, -1),
-        onMoveDown: guest || sortMode !== 'manual' ? undefined : () => move(s.name, 1),
+        onMoveUp: guest || currentSort() !== 'manual' ? undefined : () => move(s.name, -1),
+        onMoveDown: guest || currentSort() !== 'manual' ? undefined : () => move(s.name, 1),
       });
       if (s.name === opts.current) card.classList.add('is-current');
       cardOf.set(s.name, card);
@@ -551,8 +560,11 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
     tabsCache.set(opts.transport, input); // переживёт пере-монтирование экрана
     // Боковая панель (десктоп, по выбору) кучкует вкладки по проектам.
     const side = isDesktop() && readTermPrefs().sideTabs;
-    const sorted = sortSessions(input, sortMode, bellUnseen, readManualOrder());
-    const sessions = side ? groupSessions(sorted) : sorted;
+    const restored = readRestoredOrder(opts.transport);
+    const sorted = sortSessions(input, currentSort(), bellUnseen, restored ?? readManualOrder());
+    const sessions = side && !restored ? groupSessions(sorted) : sorted;
+    const sortControl = sortBar.querySelector<HTMLSelectElement>('select');
+    if (sortControl) sortControl.value = currentSort();
     order = sessions.map((s) => s.name);
     const currentInfo = input.find((session) => session.name === opts.current);
     opts.onCurrentTitle?.(currentInfo ? sessionTitleText(currentInfo.title) || opts.current : opts.current);

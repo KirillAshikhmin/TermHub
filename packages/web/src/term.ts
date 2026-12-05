@@ -17,6 +17,7 @@ import type { ILinkProvider, ITheme } from '@xterm/xterm';
 import { openCreateModal } from './dashboard';
 import { resetDocumentTitle, setSessionDocumentTitle } from './document-title';
 import { t } from './i18n';
+import { sessionEndNotice } from './session-ended';
 import { mountQuickKeys } from './quickkeys';
 import { mountSessionTabs, pickNeighbor, sessionBarTools } from './tabs';
 import { correctMirrorMouse } from './mirror-mouse';
@@ -147,6 +148,7 @@ export function mountTerminal(
   root.replaceChildren();
   if (!embedded) setSessionDocumentTitle(session, session);
   let disposed = false;
+  const endNotice = sessionEndNotice(transport, session, () => { connected = false; dropPending(); });
   markBellSeen(session); // открыли сессию — её звонок прочитан
   updateAppBadge(unseenBellCount()); // бейдж на иконке гаснет сразу, не ждя полла
   // Гость без права записи (relay scope) — терминал только на просмотр: ввод не шлём,
@@ -595,7 +597,7 @@ export function mountTerminal(
   const sendData = (bytes: Uint8Array): void => {
     markBellSeen(session);
     updateAppBadge(unseenBellCount());
-    if (readOnly) return;
+    if (readOnly || endNotice.ended) return;
     // Подключены, но первый RESIZE ещё ждёт показа контейнера — ввод копится за ним.
     if (connected && !firstSizeDue) {
       claimSize(); // ввод здесь — значит, работают здесь
@@ -706,7 +708,7 @@ export function mountTerminal(
       if (disposed || leavingToNeighbor) return;
       if (reason.kind === 'error')
         showOverlay(t('term.sessionError', { message: reason.message ?? '' }), t('term.sessionEndedHint'));
-      else showOverlay(t('term.sessionEnded'), t('term.sessionEndedHint'));
+      else endNotice.show();
     },
   });
 
@@ -1057,6 +1059,7 @@ export function mountTerminal(
     focus: () => takeFocus(),
     teardown: (): void => {
       disposed = true;
+      endNotice.dispose();
       offPrefs();
       if (rafId) cancelAnimationFrame(rafId);
       if (resendTimer) clearTimeout(resendTimer);

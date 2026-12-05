@@ -4,28 +4,40 @@
 import { observeBells, bellUnseen, markBellSeen } from './bell-seen';
 import { resetDocumentTitle } from './document-title';
 import { t } from './i18n';
-import { SPLIT_MAX, splitHash, termHash } from './routes';
+import { SPLIT_MAX, splitHash } from './routes';
 import { sessionAgent, sessionTitleText, sessionWorking } from './session-status';
 import { AGENT_MARK } from './tabs';
 import { openTermSettings } from './term-settings';
 import { mountTerminal, type TerminalHandle } from './term';
+import { mountChat } from './chat';
+import { mountFiles } from './files';
+import { mountRepo } from './repo';
+import type { LayoutSelection } from './autosave';
+import { restoredViewHash } from './workbench-layout';
+import type { WorkbenchView } from '@termhub/protocol/workbench';
 import type { Transport } from './transport';
 import { iconButton, svgIcon } from './ui';
+import './split-workbench.css';
 
 const POLL_MS = 3000;
 
-export function mountSplit(root: HTMLElement, sessions: string[], transport: Transport): () => void {
+export interface SplitOptions { views?: Record<string, WorkbenchView>; active?: string; onSelection?: (selection: LayoutSelection) => void }
+export function mountSplit(root: HTMLElement, sessions: string[], transport: Transport, options: SplitOptions = {}): () => void {
   root.replaceChildren();
   document.title = `TermHub — ${sessions.join(' · ')}`;
 
   const screen = document.createElement('div');
   screen.className = 'th-split';
   screen.dataset.panes = String(sessions.length);
+  const viewOf = (session: string): WorkbenchView => options.views?.[session] ?? 'term';
+  let activeSession = sessions.includes(options.active ?? '') ? options.active! : sessions[0];
+
+  const selectionChanged = () => options.onSelection?.({ active: activeSession, panes: [...sessions], views: Object.fromEntries(sessions.map(n => [n, viewOf(n)])) });
 
   // ── Шапка: назад, добавление сессии, вид ─────────────────────────────
   const bar = document.createElement('div');
   bar.className = 'th-termbar th-splitbar';
-  bar.append(iconButton('back', t('term.back'), () => (location.hash = termHash(sessions[0]!))));
+  bar.append(iconButton('back', t('term.back'), () => (location.hash = restoredViewHash(activeSession, viewOf(activeSession)))));
   const title = document.createElement('span');
   title.className = 'th-splitbar__title';
   title.textContent = t('split.title');
@@ -49,20 +61,22 @@ export function mountSplit(root: HTMLElement, sessions: string[], transport: Tra
   // ── Панели ───────────────────────────────────────────────────────────
   const grid = document.createElement('div');
   grid.className = 'th-split__grid';
-  const terms: TerminalHandle[] = [];
+  const views = new Map<string, Pick<TerminalHandle, 'focus' | 'teardown'>>();
   const heads = new Map<string, { pane: HTMLElement; name: HTMLElement; mark: HTMLElement }>();
   for (const session of sessions) {
     const pane = document.createElement('section');
     pane.className = 'th-split__pane';
+    pane.dataset.session = session;
+    pane.setAttribute('aria-label', session);
     const head = document.createElement('div');
     head.className = 'th-split__head';
     const name = document.createElement('span');
     name.className = 'th-split__name';
     name.textContent = session;
-    const open = iconButton('up', t('split.openFull'), () => (location.hash = termHash(session)));
+    const open = iconButton('up', t('split.openFull'), () => (location.hash = restoredViewHash(session, viewOf(session))));
     const close = iconButton('close', t('split.closePane'), () => {
       const rest = sessions.filter((s) => s !== session);
-      location.hash = rest.length > 1 ? splitHash(rest) : termHash(rest[0]!);
+      location.hash = rest.length > 1 ? splitHash(rest) : rest.length ? restoredViewHash(rest[0], viewOf(rest[0])) : '#/';
     });
     const mark = document.createElement('span');
     mark.className = 'th-tab__agent';
@@ -70,22 +84,39 @@ export function mountSplit(root: HTMLElement, sessions: string[], transport: Tra
     head.append(mark, name, open, close);
     const body = document.createElement('div');
     body.className = 'th-split__body';
+    body.dataset.view = viewOf(session);
+    body.tabIndex = -1;
     pane.append(head, body);
     grid.append(pane);
     heads.set(session, { pane, name, mark });
-    const handle = mountTerminal(body, session, transport, { embedded: true });
-    terms.push(handle);
+    const view = viewOf(session);
+    let handle: Pick<TerminalHandle, 'focus' | 'teardown'>;
+    if (view === 'chat') {
+      const chat = mountChat(body, session, transport);
+      handle = { focus: chat.focusInput, teardown: chat.teardown };
+    } else if (view === 'files' || view === 'repo') {
+      const teardown = view === 'files' ? mountFiles(body, transport, session) : mountRepo(body, transport, session);
+      handle = { teardown, focus: () => body.focus({ preventScroll: true }) };
+    } else handle = mountTerminal(body, session, transport, { embedded: true });
+    views.set(session, handle);
     // Клик по заголовку панели — фокус в её терминал; заодно звонок считается прочитанным.
     head.addEventListener('mousedown', (e) => {
       if (e.target instanceof Element && e.target.closest('button')) return;
       e.preventDefault();
       handle.focus();
     });
-    pane.addEventListener('focusin', () => markBellSeen(session));
+    const activate = () => {
+      if (activeSession !== session) { activeSession = session; selectionChanged(); }
+      markBellSeen(session);
+    };
+    pane.addEventListener('focusin', activate);
+    pane.addEventListener('pointerdown', activate);
   }
   screen.append(grid);
   root.append(screen);
-  terms[0]?.focus();
+  document.title = `TermHub — ${sessions.join(' · ')}`;
+  views.get(activeSession)?.focus();
+  selectionChanged();
 
   // ── Опрос списка: заголовки, состояние панелей, кого ещё можно добавить ──
   let stopped = false;
@@ -141,7 +172,7 @@ export function mountSplit(root: HTMLElement, sessions: string[], transport: Tra
   return () => {
     stopped = true;
     window.clearInterval(timer);
-    for (const term of terms) term.teardown();
+    for (const view of views.values()) view.teardown();
     root.replaceChildren();
     resetDocumentTitle();
   };

@@ -75,7 +75,7 @@ function renderDetail(detail: Detail, shell: boolean): HTMLElement[] {
 
 /** Делает строку действия раскрываемой. `load` — запрос подробностей (чаще всего
  *  `transport.feedDetail(session, entry.cursor)`); зовётся при раскрытии, не при монтаже. */
-export function mountToolDetail(row: HTMLElement, entry: FeedEntry, load: () => Promise<DetailResult>): ToolDetailHandle {
+export function mountToolDetail(row: HTMLElement, entry: FeedEntry, load: () => Promise<DetailResult>, attach?: (detail: Detail, box: HTMLElement) => void): ToolDetailHandle {
   const head = div('th-tool__head');
   head.append(...row.childNodes);
   head.setAttribute('role', 'button');
@@ -132,6 +132,7 @@ export function mountToolDetail(row: HTMLElement, entry: FeedEntry, load: () => 
     const mark = head.querySelector<HTMLElement>('.th-tool__mark');
     if (mark) paintMark(mark, res.pending ? { state: 'running' } : (res.result ?? { state: 'done' }));
     panel.replaceChildren(...renderDetail(res, shell));
+    attach?.(res, panel);
   };
   const recheck = async (): Promise<boolean> => {
     const my = gen;
@@ -158,11 +159,12 @@ export function mountToolDetail(row: HTMLElement, entry: FeedEntry, load: () => 
   const toggle = (): void => set(!open);
   head.addEventListener('click', (e) => {
     // Путь внутри строки ведёт в проводник — раскрывать из-за него нечего.
-    if ((e.target as Element | null)?.closest?.('a')) return;
+    if ((e.target as Element | null)?.closest?.('a, button, input, select, textarea')) return;
     toggle();
   });
   head.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
+      if (e.target !== head) return;
       e.preventDefault();
       toggle();
     }

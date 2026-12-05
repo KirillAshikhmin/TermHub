@@ -1,3 +1,7 @@
+import { voiceProviderFor } from '@termhub/protocol/voice';
+import { mountVoice, type VoiceHandle } from './chat-voice';
+import { createDraftStore, readLegacyDraft, removeLegacyDraft, type DraftStore, type PendingAttempt } from './draft-store';
+import { confirmedOfflineScope } from './offline-scope';
 // Поле ввода чата: многострочный запрос агенту, вложения над текстом, подсказки команд
 // («/») и файлов («@»), черновик по сессии. Отправка идёт действием `prompt` через живое
 // состояние чата; отправленное сразу встаёт в переписку локальной записью и заменяется
@@ -22,7 +26,8 @@ import { svgIcon, toast } from './ui';
 export interface ComposerDeps {
   transport: Transport;
   live: LiveHandle;
-  thread: Pick<FeedHandle, 'addLocal' | 'refresh' | 'entries'>;
+  thread: Pick<FeedHandle, 'addLocal' | 'refresh' | 'entries' | 'transcript' | 'awaitingResumeTranscript'>;
+  context?: () => string;
 }
 
 export interface ComposerHandle {
@@ -33,6 +38,11 @@ export interface ComposerHandle {
   setText(text: string): void;
   /** Текст поля сейчас. */
   text(): string;
+  prepare?(text: string): string;
+  submitExternal?(text: string): Promise<boolean>;
+  refreshContext?(): void;
+  conversationChanged(): void;
+  transcriptReady(): void;
   /** Агента в панели нет: поле, отправка и вложения неактивны, набранное остаётся на месте. */
   setDisabled(on: boolean): void;
   /** Подписка на любую смену текста поля (набор, вставка, очистка); возвращает отписку. */
@@ -45,7 +55,6 @@ const MAX_FILE = 50 * 1024 * 1024;
 /** Предел картинки через `pasteImage` (прежнее хранилище вставок). */
 const MAX_IMAGE = 20 * 1024 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const DRAFT_PREFIX = 'termhub.chatDraft.';
 const MAX_SUGGEST = 50;
 /** Через сколько после отправки ещё раз просим приращение, если записи всё нет. */
 const RECHECK_MS = 2000;
@@ -114,37 +123,22 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
   return node;
 }
 
-function readDraft(key: string): Draft {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<Draft> | null;
-    const files = Array.isArray(raw?.files)
-      ? raw.files.filter((f) => f && typeof f.path === 'string' && typeof f.name === 'string')
-      : [];
-    return { text: typeof raw?.text === 'string' ? raw.text : '', files: files.map((f) => ({ ...f, image: !!f.image })) };
-  } catch {
-    return { text: '', files: [] };
-  }
-}
-
-function writeDraft(key: string, draft: Draft): void {
-  try {
-    if (!draft.text && draft.files.length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(draft));
-  } catch {
-    /* черновик необязателен */
-  }
-}
-
 /** Слэш-команда: «/имя» в начале и дальше пробел или конец. Путь («/root/a/file.ts …»)
  *  командой не считается — после имени у него идёт слэш. */
 const COMMAND_RE = /^\/[^\s/]+(?:\s|$)/;
 
 export function mountComposer(host: HTMLElement, session: string, deps: ComposerDeps): ComposerHandle {
   const { transport, live, thread } = deps;
-  const draftKey = DRAFT_PREFIX + session;
+  let drafts: DraftStore | null = null;
+  if (transport.mode !== 'relay') {
+    try { drafts = createDraftStore({ origin: location.origin, storageKey: transport.storageKey ?? `lan:${location.origin}`, access: transport.clientScope ?? 'owner' }, session); } catch { /* confirmed scope required */ }
+  }
   const filesAllowed = !transport.clientScope || transport.clientScope.files;
   let disposed = false;
+  let voice: VoiceHandle | undefined;
   let sending = false;
+  let conversationRevision = 0;
+  let unscopedAttemptKey: string | undefined;
   /** Писать некому (агента в панели нет): поле и кнопки неактивны. */
   let blocked = false;
   let uploading = 0;
@@ -153,6 +147,28 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
 
   // ── Разметка ─────────────────────────────────────────────────────────
   const root = el('div', 'th-composer');
+  const recovery = el('div', 'th-composer__recovery');
+  recovery.hidden = true;
+  root.append(recovery);
+  const contextBox=el('details','th-widget-context');
+  const contextTitle=el('summary','',t('rich.context'));
+  const contextLabel=el('label','',t('rich.include'));
+  const includeContext=el('input','');includeContext.type='checkbox';includeContext.checked=true;
+  contextLabel.prepend(includeContext);
+  const contextHint=el('small','',t('rich.contextHint'));
+  const contextText=el('pre','');
+  contextBox.append(contextTitle,contextLabel,contextHint,contextText);root.append(contextBox);
+  const refreshContext=()=>{const text=deps.context?.()??'';contextBox.hidden=!text;contextText.textContent=text;};
+  const draftsByPrompt=new Map<string,string>();
+  const originalText=(text:string)=>draftsByPrompt.get(text)??text;
+  const prepare=(text:string)=>{
+    text=originalText(text);
+    const value=text+(includeContext.checked&&!COMMAND_RE.test(text.trimStart())?(deps.context?.()??''):'');
+    if(new TextEncoder().encode(JSON.stringify({action:{kind:'prompt',text:value,key:'x'.repeat(64)},session})).length>60*1024)throw new Error('prompt-size');
+    if(value!==text){draftsByPrompt.set(value,text);if(draftsByPrompt.size>32)draftsByPrompt.delete(draftsByPrompt.keys().next().value!);}
+    return value;
+  };
+  refreshContext();
   const suggestEl = el('div', 'th-composer__suggest');
   suggestEl.setAttribute('role', 'listbox');
   suggestEl.setAttribute('aria-label', t('chat.composer.suggest'));
@@ -199,9 +215,23 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   host.append(root);
 
   // ── Состояние кнопки и высоты ────────────────────────────────────────
+  const connected = (): boolean => navigator.onLine !== false && transport.isStreaming !== false;
+  const pickingConversation = (): boolean => live.state()?.screen.resume !== undefined;
   const syncSend = (): void => {
-    sendBtn.disabled = blocked || sending || uploading > 0 || field.value.trim() === '';
+    voice?.refresh();
+    sendBtn.disabled = blocked || pickingConversation() || !connected() || sending || uploading > 0
+      || (!voice?.canSubmit() && (!!voice?.busy() || field.value.trim() === ''));
+    attachBtn.disabled = !!voice?.busy() || blocked || !connected();
+    if (cameraBtn) cameraBtn.disabled = !!voice?.busy() || blocked || !connected();
   };
+  const finishSending = (revision: number): boolean => {
+    if (revision !== conversationRevision) return false;
+    sending = false;
+    if (!disposed) syncSend();
+    return !disposed;
+  };
+  window.addEventListener('online', syncSend);
+  window.addEventListener('offline', syncSend);
   const fit = (): void => {
     // Скрытое поле (вкладка не показана) высоты не имеет: мерить его — значит сжать в строку.
     if (field.clientWidth === 0) return;
@@ -209,12 +239,11 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     // Предел высоты держит CSS (max-height); дальше поле прокручивается.
     field.style.height = `${field.scrollHeight}px`;
   };
-  const save = (): void => {
-    writeDraft(draftKey, {
-      text: field.value,
-      files: attachments.filter((a) => a.state === 'done').map((a) => ({ name: a.name, path: a.path, image: a.image })),
-    });
-  };
+  const currentDraft = (): Draft => ({
+    text: field.value,
+    files: attachments.filter((a) => a.state === 'done').map((a) => ({ name: a.name, path: a.path, image: a.image })),
+  });
+  const save = (): void => { drafts?.write(currentDraft()); };
   const textListeners = new Set<() => void>();
   const changed = (): void => {
     syncSend();
@@ -227,6 +256,16 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     field.setSelectionRange(text.length, text.length);
     changed();
   };
+
+  voice = mountVoice({
+    root, row, field, session, transport,
+    provider: () => {
+      const state = live.state();
+      return voiceProviderFor(state?.agent, state?.model);
+    },
+    allowed: () => !disposed && !blocked && !pickingConversation() && connected() && !sending && uploading === 0 && (!transport.clientScope || transport.clientScope.write),
+    changed, busyChanged: syncSend, submit: () => send(),
+  });
 
   // ── Вложения ─────────────────────────────────────────────────────────
   const paintAtts = (): void => {
@@ -347,7 +386,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     }
   };
   // Черновик: пути прежних вложений уже в тексте, миниатюры — значками с именем.
-  const draft = readDraft(draftKey);
+  const restoreDraft = (draft: Draft): void => {
   for (const f of draft.files) {
     const att: Attachment = {
       id: nextId++,
@@ -365,6 +404,8 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   }
   paintAtts();
   field.value = draft.text;
+  };
+  restoreDraft(drafts?.read() ?? { text: '', files: [] });
 
   const fromInput = (input: HTMLInputElement): void => {
     const files = Array.from(input.files ?? []);
@@ -403,7 +444,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
 
   // ── Отправка ─────────────────────────────────────────────────────────
   const working = (): boolean => live.state()?.screen.kind === 'working';
-  const restoreToField = (text: string): void => setField(field.value ? `${text}\n${field.value}` : text);
+  const restoreToField = (text: string): void => {const original=originalText(text);setField(field.value ? `${original}\n${field.value}` : original);};
   const failText = (res: Extract<ActResult, { ok: false }>): string => res.detail || res.reason;
 
   // ── Очередь агента: «Изменить» и «Отменить» ─────────────────────────
@@ -425,6 +466,23 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   /** Сообщения очереди агента, отправленные не из этого чата (набраны в терминале, с
    *  другого устройства): показаны в переписке, пока экран агента их рисует. */
   const foreign = new Map<string, { msg: LocalMessage; shown: string }>();
+  const addConversationLocal = (text: string, state: LocalState): LocalMessage => {
+    const revision = conversationRevision;
+    const message = thread.addLocal(text, state);
+    return {
+      set: (next, opts) => {
+        if (revision !== conversationRevision) return;
+        const actions = opts?.actions?.map((action) => ({
+          label: action.label,
+          run: () => {
+            if (!disposed && revision === conversationRevision) action.run();
+          },
+        }));
+        message.set(next, { ...opts, actions });
+      },
+      remove: () => message.remove(),
+    };
+  };
   /** Идёт возврат из очереди. Клавиша возврата вынимает сообщение раньше, чем приходит
    *  ответ на действие, и опрос экрана посреди него видит пустую очередь — сверка приняла
    *  бы снятое сообщение за доставленное. Пока действие в пути, очередь не сверяется; отказ
@@ -457,13 +515,13 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       strangers.add(id);
       // Пока идёт своя отправка, её сообщение уже на экране агента, но ещё не в `inQueue`.
       if (foreign.has(id) || sending) return;
-      foreign.set(id, { msg: thread.addLocal(d.cut ? `${d.text}\n…` : d.text, 'queued'), shown: '' });
+      foreign.set(id, { msg: addConversationLocal(d.cut ? `${d.text}\n…` : d.text, 'queued'), shown: '' });
     });
-    const scope = screen.queueEdit;
+    const scope = screen.queueStamp ? screen.queueEdit : undefined;
     const last = inQueue[inQueue.length - 1];
     // «Отправить сейчас» — у последнего сообщения очереди: клавиша агента шлёт её всю.
     const sendAct = { label: t('chat.composer.queueSendNow'), run: () => void sendQueueNow() };
-    const canSend = screen.queueSend === true;
+    const canSend = screen.queueSend === true && !!screen.queueStamp;
     const lastStranger = last ? undefined : [...strangers].pop();
     for (const [id, item] of foreign) {
       if (!strangers.has(id)) {
@@ -507,21 +565,20 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   /** Отправить очередь агента сейчас, не дожидаясь конца его хода. Сообщения остаются в
    *  переписке: очередь на экране опустеет — сверка снимет с них пометку «в очереди». */
   const sendQueueNow = async (): Promise<void> => {
-    if (sending || disposed) return;
+    if (sending || disposed || !connected()) return;
     const screen = live.state()?.screen;
-    if (screen?.queueSend !== true) return;
+    if (screen?.queueSend !== true || !screen.queueStamp) return;
+    const revision = conversationRevision;
     sending = true;
     syncSend();
     let note: string | undefined;
     try {
-      const res = await live.act({ kind: 'send-now', queued: Math.max(screen.queued ?? 0, screen.queue?.length ?? 0) });
+      const res = await live.act({ kind: 'send-now', stamp: screen.queueStamp, queued: Math.max(screen.queued ?? 0, screen.queue?.length ?? 0) });
       if (!res.ok) note = t('chat.composer.sendNowFailed', { reason: failText(res) });
     } catch {
       note = t('chat.composer.noConnection');
     } finally {
-      sending = false;
-      if (!disposed) {
-        syncSend();
+      if (finishSending(revision)) {
         const last = inQueue[inQueue.length - 1];
         if (last) last.note = note;
         syncQueue();
@@ -532,11 +589,12 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   /** Вернуть сообщение из очереди агента: `keep` — текст встаёт в поле ввода («Изменить»),
    *  иначе сообщение просто снято («Отменить»). Строка агента в обоих случаях остаётся пустой. */
   const unqueue = async (keep: boolean): Promise<void> => {
-    if (sending || disposed) return;
+    if (sending || disposed || !connected()) return;
     const screen = live.state()?.screen;
-    const scope = screen?.queueEdit;
+    const scope = screen?.queueStamp ? screen.queueEdit : undefined;
     const last = inQueue[inQueue.length - 1];
     if (!scope || !last) return;
+    const revision = conversationRevision;
     // Что именно снимается, решено до действия: очередь за его время сверкой не меняется.
     const taken = scope === 'all' ? [...inQueue] : [last];
     sending = true;
@@ -545,12 +603,12 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     try {
       let res: ActResult;
       try {
-        res = await live.act({ kind: 'unqueue', queued: screen?.queue?.length ?? 0 });
+        res = await live.act({ kind: 'unqueue', stamp: screen?.queueStamp, queued: Math.max(screen?.queued ?? 0, screen?.queue?.length ?? 0) });
       } catch {
         last.note = t('chat.composer.noConnection');
         return;
       }
-      if (disposed) return;
+      if (disposed || revision !== conversationRevision) return;
       if (!res.ok) {
         last.note = t('chat.composer.unqueueFailed', { reason: failText(res) });
         return;
@@ -563,38 +621,41 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       if (keep) {
         // Свой текст точнее прочитанного с экрана: там длинная строка перенесена, а большая
         // вставка стоит заглушкой.
-        restoreToField(gone.map((item) => item.text).join('\n') || (res.taken ?? ''));
+        restoreToField(gone.map((item) => originalText(item.text)).join('\n') || (res.taken ?? ''));
         field.focus();
       }
       thread.refresh();
     } finally {
-      sending = false;
-      unqueuing = false;
-      if (!disposed) {
-        syncSend();
+      if (finishSending(revision)) {
+        unqueuing = false;
         syncQueue();
       }
     }
   };
-  const offQueue = live.subscribe(() => syncQueue());
+  const offQueue = live.subscribe(() => { syncQueue(); syncSend(); });
 
   /** Текст запроса, как его сравнивать с записью беседы: без разницы в пробелах и переносах. */
   const plain = (s: string): string => s.replace(/\s+/gu, ' ').trim();
   const humanIds = (): Set<string> => new Set(thread.entries().filter((e) => e.kind === 'human').map((e) => e.id));
+  const knownTranscript = (): string | undefined => thread.awaitingResumeTranscript() ? undefined : thread.transcript();
+  const newAttempt = (key: string, text: string, state: LocalState, over: boolean, known: Set<string>): PendingAttempt => ({
+    key, text, at: Date.now(), knownHumanIds: [...known].slice(-5000), state: state === 'queued' ? 'queued' : 'sending', over,
+    transcript: knownTranscript(),
+  });
 
   /** Дошёл ли запрос, на который не пришло ответа: свежий экран агента и хвост беседы.
    *  `known` — реплики человека, показанные до отправки: такой же давний запрос доставкой
    *  не считается. `null` — выяснить не удалось, и слать повторно вслепую нельзя. */
-  const wasDelivered = async (text: string, known: Set<string>): Promise<boolean | null> => {
+  const wasDelivered = async (attempt: PendingAttempt, known: Set<string>): Promise<boolean | null> => {
     try {
       await live.refresh();
       const tail = await transport.feed(session, { limit: DELIVERY_TAIL });
-      if (!tail.ok) return null;
-      const want = plain(text);
+      if (!tail.ok || attempt.transcript === undefined || tail.transcript !== attempt.transcript) return null;
+      const want = plain(attempt.text);
       return tail.entries.some((e) => {
-        if (e.kind !== 'human' || known.has(e.id)) return false;
+        if (e.kind !== 'human' || known.has(e.id) || !Number.isFinite(e.at) || e.at < attempt.at) return false;
         const got = plain(e.text);
-        return got === want || (e.truncated === true && got !== '' && want.startsWith(got));
+        return e.truncated !== true && got === want;
       });
     } catch {
       return null;
@@ -611,11 +672,23 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     unsure?: Set<string>,
     key: string = attemptKey(),
   ): Promise<void> => {
-    if (sending || disposed) return;
+    if (sending || disposed || !connected()) return;
+    const revision = conversationRevision;
     sending = true;
     syncSend();
     msg.set(state);
+    const previous = drafts?.read().pending;
     const known = unsure ?? humanIds();
+    const attempt = previous?.key === key ? previous : newAttempt(key, text, state, over, known);
+    if (!drafts || attempt.text !== text || attempt.over !== over || !drafts.beginAttempt(attempt)) {
+      sending = false; syncSend();
+      msg.set('failed', { note: t('chat.composer.storageBlocked'), actions: [
+        { label: t('chat.composer.toField'), run: () => { msg.remove(); restoreToField(text); } },
+      ] });
+      return;
+    }
+    const unconfirmedResume = attempt.transcript === undefined && thread.awaitingResumeTranscript();
+    unscopedAttemptKey = attempt.transcript === undefined && !unconfirmedResume ? key : undefined;
     const back = (note: string, extra: Array<{ label: string; run(): void }> = []): void =>
       msg.set('failed', {
         note,
@@ -623,8 +696,10 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
           ...extra,
           // Ответ потерян — та же попытка, тот же ключ; агент отказал — запрос не уходил,
           // и повтор считается новой попыткой.
-          { label: t('chat.composer.retry'), run: () => void deliver(msg, text, state, over, lost ? known : undefined, lost ? key : undefined) },
-          { label: t('chat.composer.toField'), run: () => { msg.remove(); restoreToField(text); } },
+          ...(!lost || attempt.transcript !== undefined ? [
+            { label: t('chat.composer.retry'), run: () => void deliver(msg, text, state, over, lost ? known : undefined, lost ? key : undefined) },
+          ] : []),
+          { label: t('chat.composer.toField'), run: () => { drafts?.clearAttempt(key); msg.remove(); restoreToField(text); } },
         ],
       });
     // «Отправляется» живёт до ответа на act: принял — «отправлено» (у работающего агента —
@@ -632,6 +707,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     // она становится строкой «команда отправлена» и записи транскрипта не ждёт.
     // `steered` — агент принял запрос сразу в идущий ход: в очереди его нет и не будет.
     const delivered = (steered = false): void => {
+      drafts?.clearAttempt(key);
       const queued = state === 'queued' && !steered;
       msg.set(COMMAND_RE.test(text) ? 'command' : queued ? 'queued' : 'sent', { delivered: true });
       if (queued && !COMMAND_RE.test(text)) {
@@ -640,15 +716,15 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       }
       thread.refresh();
       window.setTimeout(() => {
-        if (!disposed) thread.refresh();
+        if (!disposed && revision === conversationRevision) thread.refresh();
       }, RECHECK_MS);
     };
     // Ответа нет — судьба запроса неизвестна; отказ агента, наоборот, значит «не отправлен».
     let lost = unsure !== undefined;
     try {
       if (unsure) {
-        const arrived = await wasDelivered(text, unsure);
-        if (disposed) return;
+        const arrived = await wasDelivered(attempt, unsure);
+        if (disposed || revision !== conversationRevision) return;
         if (arrived) return delivered();
         if (arrived === null) return back(t('chat.composer.noConnection'));
       }
@@ -657,14 +733,35 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
         const action: PromptAction = over ? { kind: 'prompt', text, over: true, key } : { kind: 'prompt', text, key };
         res = await live.act(action);
       } catch {
+        if (revision !== conversationRevision) {
+          if (unconfirmedResume) detachAttempt(key);
+          return;
+        }
+        if (unconfirmedResume) unscopedAttemptKey = key;
         lost = true;
         back(t('chat.composer.noConnection'));
         return;
       }
+      if (revision !== conversationRevision) {
+        // Журнал мог догнать выбор уже после таймаута опроса. Старый UI обновлять
+        // нельзя, но ответ на запрос подтверждает именно этот ключ.
+        if (unconfirmedResume) {
+          if (res.ok) {
+            drafts?.clearAttempt(key);
+            paintRecovery();
+          } else detachAttempt(key);
+        }
+        return;
+      }
       lost = false;
+      drafts?.clearAttempt(key);
       if (res.ok) return delivered(res.steered === true);
+      // /exit мог завершить tmux ещё до ответа на действие. Общее окно уже открыто;
+      // повторять отправку в завершённую сессию некуда.
+      if (res.reason === 'session-ended') { msg.remove(); return; }
       if (res.reason === 'stale' && !over) {
         if (!(live.state()?.screen.input ?? '')) await live.refresh().catch(() => {});
+        if (revision !== conversationRevision) return;
         if (live.state()?.screen.input) {
           msg.set('failed', {
             note: t('chat.composer.agentHasText'),
@@ -679,15 +776,15 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       }
       back(res.reason === 'busy' ? t('chat.composer.busy') : failText(res));
     } finally {
-      sending = false;
-      if (!disposed) syncSend();
+      finishSending(revision);
     }
   };
 
   /** Забрать текст из строки агента в поле: его текст, затем мой (поле не пустеет — человек
    *  дописывает и отправляет вместе). */
   const take = async (msg: LocalMessage, text: string, state: LocalState): Promise<void> => {
-    if (sending || disposed) return;
+    if (sending || disposed || !connected()) return;
+    const revision = conversationRevision;
     sending = true;
     syncSend();
     try {
@@ -698,6 +795,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
         msg.set('failed', { note: t('chat.composer.noConnection'), actions: [{ label: t('chat.composer.toField'), run: () => { msg.remove(); restoreToField(text); } }] });
         return;
       }
+      if (revision !== conversationRevision) return;
       if (!res.ok) {
         msg.set('failed', {
           note: res.reason === 'busy' ? t('chat.composer.busy') : failText(res),
@@ -709,23 +807,29 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
         return;
       }
       msg.remove();
-      setField([res.taken ?? '', text, field.value].filter(Boolean).join('\n'));
+      setField([originalText(res.taken ?? ''), originalText(text), field.value].filter(Boolean).join('\n'));
       field.focus();
     } finally {
-      sending = false;
-      if (!disposed) syncSend();
+      finishSending(revision);
     }
   };
 
   const send = (): void => {
-    const text = field.value.trim();
-    if (!text || blocked || sending || uploading > 0) return;
+    if (disposed || blocked || pickingConversation() || !connected() || sending || uploading > 0) return;
+    if (voice?.busy()) { if (voice.canSubmit()) voice.submit(); return; }
+    const draft = field.value.trim();
+    if (!draft) return;
+    let text:string;try{text=prepare(draft);}catch{toast(t('rich.contextLimit'),'error');return;}
     const state: LocalState = working() ? 'queued' : 'sending';
-    const msg = thread.addLocal(text, state);
+    const key = attemptKey();
+    if (!drafts?.beginAttempt(newAttempt(key, text, state, false, humanIds()))) {
+      toast(t('chat.composer.storageBlocked'), 'error'); return;
+    }
+    const msg = addConversationLocal(text, state);
     for (const att of [...attachments]) forget(att);
     setField('');
     closeSuggest();
-    void deliver(msg, text, state, false);
+    void deliver(msg, text, state, false, undefined, key);
   };
 
   // ── Подсказки ────────────────────────────────────────────────────────
@@ -957,12 +1061,118 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(() => {
+          if (root.clientWidth === 0) voice?.cancel();
           if (field.clientWidth === fitWidth) return;
           fitWidth = field.clientWidth;
           fit();
         });
   fitWatch?.observe(field);
+  fitWatch?.observe(root);
   void loadCommands();
+
+  let returnOnlyKey: string | undefined;
+  const paintRecovery = (): void => {
+    const { pending, recoveries } = drafts?.read() ?? {};
+    const attempts = [...(recoveries ?? []), ...(pending && pending.key === returnOnlyKey ? [pending] : [])];
+    recovery.replaceChildren(...attempts.map((attempt) => {
+      const button = el('button', 'th-btn', t('chat.composer.restorePrevious'));
+      button.type = 'button';
+      button.title = attempt.text.slice(0, 200);
+      button.addEventListener('click', () => {
+        if (disposed) return;
+        const restored = drafts?.restoreAttempt(attempt.key, currentDraft());
+        if (!restored) {
+          toast(t('chat.composer.storageBlocked'), 'error');
+          return;
+        }
+        if (returnOnlyKey === attempt.key) returnOnlyKey = undefined;
+        setField(restored.text);
+        paintRecovery();
+        if (!field.disabled) field.focus();
+      });
+      return button;
+    }));
+    recovery.hidden = attempts.length === 0;
+  };
+  const detachAttempt = (key: string): void => {
+    if (drafts && !drafts.detachAttempt(key)) toast(t('chat.composer.storageBlocked'), 'error');
+    paintRecovery();
+  };
+  const conversationChanged = (): void => {
+    voice?.cancel();
+    conversationRevision += 1;
+    sending = false;
+    unqueuing = false;
+    inQueue.length = 0;
+    foreign.clear();
+    const pending = drafts?.read().pending;
+    // Для старого агента или сохранённой записи без отпечатка известна только попытка этого поля.
+    if (pending && (pending.transcript === undefined
+      ? pending.key === unscopedAttemptKey
+      : pending.transcript === thread.transcript())) detachAttempt(pending.key);
+    else paintRecovery();
+    unscopedAttemptKey = undefined;
+    syncSend();
+  };
+  const restorePending = (pending: PendingAttempt): void => {
+    const transcript = knownTranscript();
+    if (pending.transcript === undefined || transcript === undefined) {
+      returnOnlyKey = pending.key;
+      paintRecovery();
+      return;
+    }
+    if (pending.transcript !== transcript) {
+      detachAttempt(pending.key);
+      return;
+    }
+    const message = addConversationLocal(pending.text, 'failed');
+    message.set('failed', { note: t('chat.composer.recovered'), actions: [
+      { label: t('chat.composer.checkRetry'), run: () => void deliver(message, pending.text, pending.state, pending.over, new Set(pending.knownHumanIds), pending.key) },
+      { label: t('chat.composer.toField'), run: () => { drafts?.clearAttempt(pending.key); message.remove(); restoreToField(pending.text); } },
+    ] });
+  };
+  const transcriptReady = (): void => {
+    if (returnOnlyKey === undefined) return;
+    const pending = drafts?.read().pending;
+    if (pending?.key === returnOnlyKey && pending.transcript === undefined) return;
+    const key = returnOnlyKey;
+    returnOnlyKey = undefined;
+    paintRecovery();
+    if (pending?.key === key) restorePending(pending);
+  };
+  const recover = (): void => {
+    paintRecovery();
+    const pending = drafts?.read().pending;
+    if (pending) restorePending(pending);
+    const legacy = readLegacyDraft(session);
+    if (legacy && (legacy.text || legacy.files.length)) {
+      const recoverLegacy = el('button', 'th-btn', t('chat.composer.legacyDraft'));
+      recoverLegacy.type = 'button';
+      recoverLegacy.addEventListener('click', () => {
+        if (field.value || attachments.length) { toast(t('chat.composer.legacyOccupied'), 'error'); return; }
+        restoreDraft(legacy); changed();
+        if (drafts?.write(legacy)) { removeLegacyDraft(session); recoverLegacy.remove(); }
+      });
+      root.prepend(recoverLegacy);
+    }
+  };
+  if (drafts) recover();
+  else {
+    const init = (): void => {
+      void confirmedOfflineScope(transport, session).then((scope) => {
+        if (disposed) return;
+        drafts = createDraftStore(scope, session);
+        if (!field.value && !attachments.length) restoreDraft(drafts.read());
+        else save();
+        recover(); syncSend();
+      }).catch(() => { if (!disposed) toast(t('chat.composer.storageBlocked'), 'error'); });
+    };
+    init();
+    const retryStorage = el('button', 'th-btn', t('chat.composer.restoreDraft'));
+    retryStorage.type = 'button';
+    retryStorage.addEventListener('click', () => { if (!drafts) init(); });
+    root.prepend(retryStorage);
+  }
 
   return {
     el: root,
@@ -973,6 +1183,25 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     },
     setText: (text) => setField(text),
     text: () => field.value,
+    prepare,
+    refreshContext,
+    conversationChanged,
+    transcriptReady,
+    submitExternal: async (text) => {
+      if(disposed||voice?.busy()||blocked||pickingConversation()||!connected()||sending||uploading>0||(transport.clientScope&&!transport.clientScope.write)||!text.trim())return false;
+      if(new TextEncoder().encode(JSON.stringify({text})).length>60*1024)return false;
+      const state: LocalState = working() ? 'queued' : 'sending';
+      const msg = addConversationLocal(text, state);
+      const pending = drafts?.read().pending;
+      const retry = pending?.text === text && pending.transcript === knownTranscript() ? pending : undefined;
+      let accepted = false;
+      await deliver({
+        set(next, options) { if (options?.delivered) accepted = true; msg.set(next, options); },
+        remove: () => msg.remove(),
+      }, text, state, false, retry && new Set(retry.knownHumanIds), retry?.key);
+      // Ошибка остаётся в ленте с прежними повтором/возвратом в поле; черновик не трогаем.
+      return accepted;
+    },
     setDisabled: (on) => {
       if (blocked === on) return;
       blocked = on;
@@ -990,7 +1219,10 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     teardown: () => {
       fitWatch?.disconnect();
       disposed = true;
+      voice?.teardown();
       offQueue();
+      window.removeEventListener('online', syncSend);
+      window.removeEventListener('offline', syncSend);
       vv?.removeEventListener('resize', onViewport);
       vv?.removeEventListener('scroll', onViewport);
       for (const att of attachments) if (att.thumb && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(att.thumb);

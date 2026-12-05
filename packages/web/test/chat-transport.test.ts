@@ -44,6 +44,12 @@ afterEach(() => {
 });
 
 describe('чат по LAN', () => {
+  it('feedAsset sends its record locator and chunk position on the feed route', async () => {
+    const body = { ok: true, mime: 'image/png', size: 10, offset: 4, data: 'eA==', eof: true };
+    const calls = stubFetch(body);
+    expect(await new LanTransport().feedAsset('work', '77:512', 2, 4)).toEqual(body);
+    expect(calls.map((c) => c.url)).toEqual(['/api/feed?session=work&asset=77%3A512&index=2&offset=4']);
+  });
   it('live: GET /api/live?session=', async () => {
     const calls = stubFetch(LIVE);
     const res = await new LanTransport().live('my work');
@@ -97,6 +103,16 @@ describe('чат по LAN', () => {
 });
 
 describe('чат через relay', () => {
+  it('feedAsset uses the feed queue and preserves structured failures', async () => {
+    const { transport, ws, agentEnc, agentDec, firstEncrypted } = streaming();
+    const pending = transport.feedAsset('work', '77:512', 2, 4);
+    const frame = decodeFrame(agentDec.pull(ws.sent[firstEncrypted] as Uint8Array));
+    expect(frame.type).toBe(FrameType.Feed);
+    expect(frameJson(frame)).toEqual({ session: 'work', asset: '77:512', index: 2, offset: 4 });
+    const failure = { ok: false, reason: 'forbidden', detail: 'no files permission' };
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.FeedResult, 0, failure)));
+    await expect(pending).resolves.toEqual(failure);
+  });
   it('live: кадр Live с id, ответ с тем же id закрывает запрос; id в теле результата нет', async () => {
     const { transport, ws, agentEnc, agentDec, firstEncrypted } = streaming();
     const p = transport.live('work');
@@ -242,5 +258,58 @@ describe('чат через relay', () => {
     expect(req).toMatchObject({ action: 'paste-chunk', type: 'application/zip', name: 'a.zip', last: true });
     ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.FileOpResult, 0, { id: req.id, result: { path: '/h/p.zip' } })));
     await expect(p).resolves.toBe('/h/p.zip');
+  });
+});
+
+
+describe('workbench transport', () => {
+  it('LAN sends typed request and preserves conflict response', async () => {
+    const result = { ok: false, reason: 'conflict', detail: 'Changed on another device' };
+    const calls = stubFetch(result);
+    expect(await new LanTransport().workbench({ action: 'project-delete', projectId: 'p1', revision: 2 })).toEqual(result);
+    expect(calls[0]!.url).toBe('/api/workbench');
+    expect(JSON.parse(calls[0]!.init!.body as string)).toEqual({ action: 'project-delete', projectId: 'p1', revision: 2 });
+  });
+  it('relay correlates concurrent workbench and live responses', async () => {
+    const { transport, ws, agentEnc, agentDec, firstEncrypted } = streaming();
+    const a = transport.workbench({ action: 'list' });
+    const b = transport.live('work');
+    const fa = decodeFrame(agentDec.pull(ws.sent[firstEncrypted] as Uint8Array));
+    const fb = decodeFrame(agentDec.pull(ws.sent[firstEncrypted + 1] as Uint8Array));
+    expect(fa.type).toBe(FrameType.Workbench);
+    const ra = frameJson<{ id: number; action: string }>(fa), rb = frameJson<{ id: number }>(fb);
+    expect(ra.action).toBe('list'); expect(ra.id).not.toBe(rb.id);
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.LiveResult, 0, { id: rb.id, ...LIVE })));
+    const result = { ok: true, action: 'list', projects: [], tasks: [], workspaces: [] };
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.WorkbenchResult, 0, { id: ra.id, ...result })));
+    await expect(a).resolves.toEqual(result); await expect(b).resolves.toEqual(LIVE);
+  });
+});
+
+describe('confirmed relay scope and revocation', () => {
+  it('does not assume owner until a valid ListResult and tracks scope reduction', async () => {
+    const { transport, ws, agentEnc } = streaming();
+    expect(transport.clientScopeConfirmed).toBe(false);
+    const first = transport.list();
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.ListResult, 0, { sessions: [], scope: null })));
+    await first; expect(transport.clientScopeConfirmed).toBe(true); expect(transport.clientScope).toBeNull();
+    const next = transport.list();
+    const scope = { session: 'work', write: false, files: false };
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.ListResult, 0, { sessions: [], scope })));
+    await next; expect(transport.clientScope).toEqual(scope);
+    ws.close(); expect(transport.clientScopeConfirmed).toBe(false);
+  });
+  it('invalid ListResult cannot confirm owner access', async () => {
+    const { transport, ws, agentEnc } = streaming();
+    const pending = transport.list();
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.ListResult, 0, { sessions: [], scope: { write: true } })));
+    await expect(pending).rejects.toThrow('Invalid session list'); expect(transport.clientScopeConfirmed).toBe(false);
+  });
+  it('encrypted revocation closes the stream and rejects pending workbench mutations', async () => {
+    const { transport, ws, agentEnc } = streaming();
+    const pending = transport.workbench({ action: 'list' });
+    const rejected = expect(pending).rejects.toThrow();
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.Error, 0, { code: 'revoked', message: 'device revoked' })));
+    await rejected; expect(transport.isStreaming).toBe(false);
   });
 });

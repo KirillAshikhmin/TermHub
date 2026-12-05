@@ -60,6 +60,9 @@ const KINDS: Record<AgentId, Record<string, ScreenKind>> = {
     'question-series-review': 'question',
     permission: 'permission',
     'permission-narrow': 'permission',
+    'permission-bash': 'permission',
+    'permission-bash-narrow': 'permission',
+    'permission-bash-short': 'permission',
     'menu-model': 'menu',
     'menu-model-confirm': 'menu',
     'menu-rewind': 'menu',
@@ -79,6 +82,12 @@ const KINDS: Record<AgentId, Record<string, ScreenKind>> = {
     'queue-returned': 'working',
     'queue-returned-pasted': 'working',
     'menu-help': 'menu',
+    resume: 'menu',
+    'resume-clear': 'menu',
+    'resume-narrow': 'menu',
+    'resume-search': 'menu',
+    'resume-match': 'menu',
+    'resume-match-browse': 'menu',
     'menu-trust-live': 'menu',
     'question-multi-submit': 'question',
     'question-multi-free': 'question',
@@ -132,10 +141,15 @@ const KINDS: Record<AgentId, Record<string, ScreenKind>> = {
     'pending-queued-other-digit': 'question',
     'menu-model': 'menu',
     'menu-permissions': 'menu',
+    resume: 'menu',
+    'resume-moved': 'menu',
+    'resume-narrow': 'menu',
+    'resume-search': 'menu',
     'menu-update': 'menu',
     'menu-trust': 'menu',
     input: 'idle',
     'input-multiline': 'idle',
+    'input-paragraph': 'idle',
     slash: 'idle',
     'slash-filtered': 'idle',
     queued: 'working',
@@ -176,13 +190,13 @@ const AGENTS: AgentId[] = ['claude', 'codex'];
 
 describe.each(AGENTS)('снимки %s: один набор проверок на обоих агентов', (agent) => {
   const names = Object.keys(KINDS[agent]);
+  const files = readdirSync(`${ROOT}${agent}`);
 
   it('каждый снимок описан: версия агента и размер панели', () => {
-    const files = readdirSync(`${ROOT}${agent}`);
-    expect(files.filter((f) => f.endsWith('.txt')).map((f) => f.slice(0, -4)).sort()).toEqual(
+    expect(files.filter((f) => f.endsWith('.txt') && !f.startsWith('native-')).map((f) => f.slice(0, -4)).sort()).toEqual(
       [...names].sort(),
     );
-    for (const name of names) {
+    for (const name of files.filter((f) => f.endsWith('.txt')).map((f) => f.slice(0, -4))) {
       const meta = JSON.parse(readFileSync(`${ROOT}${agent}/${name}.json`, 'utf8')) as {
         agent: string;
         version: string;
@@ -197,7 +211,7 @@ describe.each(AGENTS)('снимки %s: один набор проверок н�
   });
 
   it('в снимках нет домашних путей и адресов', () => {
-    for (const name of names) {
+    for (const name of files.filter((f) => f.endsWith('.txt')).map((f) => f.slice(0, -4))) {
       const text = shot(agent, name).join('\n');
       expect(text).not.toMatch(/\/Users\/|\/private\/tmp|@[\w.-]+\.(?:com|ru|local)\b/);
     }
@@ -220,14 +234,24 @@ describe.each(AGENTS)('снимки %s: один набор проверок н�
     }
   });
 
-  it('снимок, оборванный посреди вариантов, — не вопрос', () => {
+  it.each([false, true])('снимок, оборванный посреди вариантов, — не ввод и не вопрос (без оформления: %s)', (unstyled) => {
     for (const name of ['question', 'permission']) {
       const lines = plain(shot(agent, name));
       const second = lines.findIndex((l) => /^\s*2\. /.test(l));
       expect(second).toBeGreaterThan(0);
-      const cut = readScreen(shot(agent, name).slice(0, second + 1), profileOf(agent));
+      const cut = readScreen((unstyled ? lines : shot(agent, name)).slice(0, second + 1), profileOf(agent));
       expect(cut.kind).toBe('unknown');
       expect(cut.question).toBeUndefined();
+    }
+  });
+
+  if (agent === 'codex') it.each(['question-notes', 'question-notes-typed'])('%s: поле заметки без подвала не становится основным вводом', (name) => {
+    const lines = shot(agent, name);
+    const flat = plain(lines);
+    const notes = flat.findIndex((line) => /^  › (?!\d+\. )/.test(line));
+    expect(notes).toBeGreaterThan(0);
+    for (const source of [lines, flat]) {
+      expect(readScreen(source.slice(0, notes + 1), profileOf(agent)).kind).toBe('unknown');
     }
   });
 
@@ -262,7 +286,7 @@ describe.each(AGENTS)('снимки %s: один набор проверок н�
   });
 
   it('причина — только у неузнанного экрана, и текста с экрана в ней нет', () => {
-    for (const name of names) {
+    for (const name of files.filter((f) => f.endsWith('.txt')).map((f) => f.slice(0, -4))) {
       const screen = read(agent, name);
       if (screen.kind === 'unknown') expect(screen.why).toMatch(/^[a-z ]+$/);
       else expect(screen).not.toHaveProperty('why');
@@ -446,10 +470,40 @@ describe('Claude Code', () => {
     expect(q.freeText).toBeUndefined();
   });
 
+  it('разрешение Bash показывает описание, текст команды с отступами и пояснение Claude', () => {
+    const command = 'node --input-type=module -e "\nconst routes = [151, 152];\nfor (const id of routes) {\n  console.log(id);\n}\n"';
+    for (const name of ['permission-bash', 'permission-bash-narrow', 'permission-bash-short']) {
+      expect(read('claude', name).question).toMatchObject({
+        title: 'Посмотреть тестовые маршруты',
+        body: name.endsWith('short') ? "printf '%s\\n' test" : command,
+        permission: { tool: 'Bash', notice: 'Rule Bash from command line arguments says to ask.\n/permissions to update rules' },
+        options: [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }],
+      });
+    }
+  });
+
+  it('две пустые строки и таймер не скрывают команду и не делают ответ просроченным', () => {
+    const lines = plain(shot('claude', 'permission-bash'));
+    const at = lines.findIndex((line) => line.includes('Rule Bash'));
+    lines.splice(at, 2, ' │ Check the command before approving.', ' ⚠ Claude Code will automatically block this',
+      '   request in 0:51, to avoid holding up an unattended session', '');
+    const parse = (input: string[]) => readScreen(input, profileOf('claude')).question!;
+    const current = parse(lines);
+    expect(current.body).toContain('  console.log(id);');
+    expect(current.permission?.notice).toContain('Check the command before approving.');
+    expect(current.permission?.notice).toContain('0:51');
+    expect(parse(lines.map((l) => l.replace('0:51', '0:49'))).stamp).toBe(current.stamp);
+    for (const [before, after] of [['  console.log', '    console.log'], ['[151, 152]', '[301]'], ['Check the command', 'Review the directory']]) {
+      expect(parse(lines.map((l) => l.replace(before, after))).stamp).not.toBe(current.stamp);
+    }
+    expect(readScreen(lines.slice(at), profileOf('claude'))).toMatchObject({ kind: 'unknown' });
+    expect(readScreen(lines.filter((l) => !l.startsWith('╌')), profileOf('claude')).question).toBeUndefined();
+  });
+
   it('известные меню названы', () => {
-    expect(read('claude', 'menu-model')).toEqual({ kind: 'menu', menu: 'model' });
-    expect(read('claude', 'menu-model-confirm')).toEqual({ kind: 'menu', menu: 'model-confirm' });
-    expect(read('claude', 'menu-rewind')).toEqual({ kind: 'menu', menu: 'rewind' });
+    expect(read('claude', 'menu-model')).toMatchObject({ kind: 'menu', menu: 'model' });
+    expect(read('claude', 'menu-model-confirm')).toMatchObject({ kind: 'menu', menu: 'model-confirm' });
+    expect(read('claude', 'menu-rewind')).toMatchObject({ kind: 'menu', menu: 'rewind-timeline' });
     expect(read('claude', 'menu-trust')).toEqual({ kind: 'menu', menu: 'trust' });
   });
 
@@ -500,6 +554,23 @@ describe('Codex', () => {
     );
     expect(read('codex', 'slash').input).toBe('/');
     expect(read('codex', 'slash-filtered').input).toBe('/mo');
+  });
+
+  it('пустая строка между описанием и логом остаётся частью ввода (живой Codex 0.172.0)', () => {
+    expect(read('codex', 'input-paragraph')).toMatchObject({
+      kind: 'idle',
+      input: 'The device rejects the correct PIN.\n\n21:41:50\nexample.devices.FanDevice\nAuthorization not confirmed — check PIN\n21:41:49\nSession ready',
+    });
+  });
+
+  it('несколько пустых строк в поле ввода без оформления не обрывают сообщение', () => {
+    const lines = plain(shot('codex', 'input-paragraph'));
+    const first = lines.findIndex((line) => line.startsWith('› '));
+    lines.splice(first + 1, 0, '');
+    expect(readScreen(lines, profileOf('codex'))).toMatchObject({
+      kind: 'idle',
+      input: 'The device rejects the correct PIN.\n\n\n21:41:50\nexample.devices.FanDevice\nAuthorization not confirmed — check PIN\n21:41:49\nSession ready',
+    });
   });
 
   it('работа: строка состояния и время', () => {
@@ -565,8 +636,8 @@ describe('Codex', () => {
   });
 
   it('известные меню названы', () => {
-    expect(read('codex', 'menu-model')).toEqual({ kind: 'menu', menu: 'model' });
-    expect(read('codex', 'menu-permissions')).toEqual({ kind: 'menu', menu: 'permissions' });
+    expect(read('codex', 'menu-model')).toMatchObject({ kind: 'menu', menu: 'model' });
+    expect(read('codex', 'menu-permissions')).toMatchObject({ kind: 'menu', menu: 'permissions' });
     expect(read('codex', 'menu-update')).toEqual({ kind: 'menu', menu: 'update' });
     expect(read('codex', 'menu-trust')).toEqual({ kind: 'menu', menu: 'trust' });
   });
@@ -1526,6 +1597,14 @@ describe('вопросы: пояснения вариантов, заметка,
     const two = shot('codex', 'pending-queued-two');
     expect(readScreen(two, codex)).toMatchObject({ kind: 'working', elapsed: 21, pending: true });
     expect(readPending(two, codex)).toEqual({ key: 'answerPending', count: 2 });
+  });
+
+  it('Codex keeps a queued question available underneath a long queued message', () => {
+    const lines = shot('codex', 'pending-queued-message');
+    const text = lines.findIndex(line => line.includes('alpha-one'));
+    lines.splice(text + 1, 0, ...Array.from({ length: 18 }, (_, i) => '    continuation ' + i));
+    expect(readScreen(lines, codex).pending).toBe(true);
+    expect(readPending(lines, codex)).toEqual({ key: 'answerPending', count: 1 });
   });
 
   it('Codex: вопрос из очереди, открытый Shift+←, — вопрос с вариантами и своим ответом последним', () => {

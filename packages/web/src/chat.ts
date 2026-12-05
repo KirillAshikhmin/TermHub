@@ -14,6 +14,10 @@ import { updateAppBadge } from './app-badge';
 import { bellRaised, markBellSeen, unseenBellCount } from './bell-seen';
 import { mountComposer, type ComposerHandle } from './chat-composer';
 import { createChatImages } from './chat-images';
+import { createChatVisualizations } from './chat-visualizations';
+import { createChatRichContent } from './chat-rich-content';
+import { mountChatActivity } from './chat-activity';
+import { mountChatResults } from './chat-results';
 import { mountLive, type LiveHandle } from './chat-live';
 import { mountTyped } from './chat-typed';
 import { bindChatView } from './chat-view';
@@ -21,10 +25,10 @@ import { mountFeed, type FeedHandle } from './feed';
 import { createPathLinker } from './chat-render';
 import { openCreateModal } from './dashboard';
 import { t } from './i18n';
+import { codexQuestionMode, nativeAnswer, questionQuote, sameQuestion } from './chat-question';
 import { termHash } from './routes';
 import { mountSessionBar } from './tabs';
 import type { Transport } from './transport';
-import type { ChatAction, ScreenState } from '@termhub/protocol/chat';
 import { renderHoloBar, toast, wireToolbar } from './ui';
 import { setSessionViewPref } from './view-pref';
 
@@ -70,7 +74,7 @@ function slot(name: keyof ChatSlots): HTMLElement {
 /** Окна, открытые поверх чата: пока есть хоть одно, фокус у него не отбирают. Окно, которое
  *  уже гаснет (`data-closing`), открытым не считается. */
 const OPEN_LAYERS =
-  '.th-overlay:not([data-closing]), .th-palette, .th-spanel.is-open, .th-imgview, .th-menu.is-open, .th-live__sheet:not([hidden])';
+  '.th-overlay:not([data-closing]), dialog[open], .th-palette, .th-spanel.is-open, .th-imgview, .th-menu.is-open, .th-visualization__menu:not([hidden]), .th-live__sheet:not([hidden])';
 
 /** Монтирует чат сессии в host. */
 /** Не чаще чем раз в столько просят агента погасить флаг звонка tmux: опрос сессий, который
@@ -164,43 +168,84 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
   hideBar = wireToolbar({ toolbars: [toolbar], floatMount: root, toggleMount: sbar.toggleSlot }).hide;
 
   let isOffline = false;
+  let sessionEnded = false;
+  let disposed = false;
+  const readOnly = !!transport.clientScope && !transport.clientScope.write;
+  const onSessionEnded = (): void => { sessionEnded = true; composer?.setDisabled(true); feed.refreshQuestions(); };
   // Пути картинок в сообщениях — миниатюрами; окно просмотра встаёт в границах области чата.
   const images = createChatImages(root, session, transport);
+  const rich = createChatRichContent(root, session, transport, (text) => {
+    if (!composer) return;
+    composer.setText([composer.text(), text].filter(Boolean).join(' ')); composer.focus();
+  });
+  const activityHost = document.createElement('div'); activityHost.className='th-chat__meta';root.insertBefore(activityHost, thread);
+  const activity = mountChatActivity(activityHost);
+  const results=mountChatResults(root,session,transport,{jumpTo:(cursor)=>feed.jumpTo(cursor)});
+  activityHost.append(results.button);
+  const visualizations = createChatVisualizations(root, transport, {
+    session,
+    onState: () => composer?.refreshContext?.(),
+    prepareFollowUp: (prompt) => composer?.prepare?.(prompt) ?? prompt,
+    onFollowUp: (prompt) => composer?.submitExternal?.(prompt) ?? Promise.resolve(false),
+  });
   const feed = mountFeed(thread, session, transport, {
+    onSessionEnded,
     linker: createPathLinker(transport, session),
     images,
-    // Ответ из записи вопроса: вопрос обязан ждать на экране агента — показанным либо в
-    // очереди (тогда он сначала открывается), и нести вариант с той же подписью.
-    onAnswer: async (_question, pick) => {
+    visualization: visualizations.render,
+    rich,
+    onEntries: (entries, complete) => { activity.update(entries, complete); results.update(entries,complete); composer?.refreshContext?.(); },
+    onTranscript: () => composer?.transcriptReady(),
+    onReset: ()=>results.reset(),
+    onConversationChanged: () => composer?.conversationChanged(),
+    onResult: (entry)=>results.add(entry),
+    questionMode: (question, codex) => {
+      if (readOnly || sessionEnded) return 'unavailable';
+      return codex ? codexQuestionMode(question, liveHandle?.state() ?? null) : 'native';
+    },
+    onAnswer: async (entry, question, pick, offered) => {
       const handle = liveHandle;
-      if (!handle || (!!transport.clientScope && !transport.clientScope.write)) return false;
-      const same = (a: string, b: string): boolean => a.replace(/\s+/gu, ' ').trim() === b.replace(/\s+/gu, ' ').trim();
-      type Answer = Extract<ChatAction, { kind: 'answer' }>;
-      const shown = (screen: ScreenState | undefined): Answer | undefined => {
-        const q = screen?.kind === 'question' ? screen.question : undefined;
-        if (!q || q.multi) return undefined;
-        // Свой текст — только вопросу без вариантов, с одним полем ответа.
-        if ('text' in pick) return q.field === undefined ? undefined : { kind: 'answer', stamp: q.stamp, text: pick.text };
-        const option = q.options.find((o) => !o.free && same(o.label, pick.label));
-        return option ? { kind: 'answer', stamp: q.stamp, option: option.key } : undefined;
-      };
+      if (!handle || readOnly || sessionEnded) return false;
+      const transcript = feed.transcript();
+      const current = () => !disposed && !sessionEnded && feed.transcript() === transcript &&
+        feed.entries().includes(entry) && question.answer === undefined;
       try {
-        let screen = handle.state()?.screen;
-        let found = shown(screen);
-        if (!found && screen?.pending === true) {
-          const opened = await handle.act({ kind: 'show-question' });
-          if (opened.ok) found = shown((screen = opened.screen));
+        const observed = await transport.live(session);
+        if (!current()) return false;
+        if (!observed.ok) { await handle.refresh(); return false; }
+        let screen = observed.screen;
+        const codex = entry.tool === 'request_user_input' || entry.tool === 'request_user_input_async';
+        if (codex) {
+          const mode = codexQuestionMode(question, observed);
+          if (mode === 'message' && offered === 'message') {
+            const reply = questionQuote(question.text) + ('text' in pick ? pick.text : pick.label);
+            const sent = await composer?.submitExternal?.(reply);
+            if (!sent && current()) toast(t('chat.question.failed'), 'error');
+            return sent ? 'message' : false;
+          }
+          if (mode === 'unavailable' || mode === 'message' || offered === 'message') {
+            await handle.refresh();
+            return false;
+          }
         }
-        if (!found) {
-          toast(t('chat.question.gone'), 'error');
+        if (screen.pending && screen.kind !== 'question') {
+          const opened = await handle.act({ kind: 'show-question' });
+          if (!current() || !opened.ok) { await handle.refresh(); return false; }
+          screen = opened.screen;
+        }
+        const q = screen.kind === 'question' ? screen.question : undefined;
+        const action = q && !q.multi && (!codex || sameQuestion(question, q)) ? nativeAnswer(q, pick) : undefined;
+        if (!action) {
+          toast(t(codex ? 'chat.question.other' : 'chat.question.gone'), 'info');
+          await handle.refresh();
           return false;
         }
-        const res = await handle.act(found);
-        if (!res.ok) toast(t('chat.question.failed'), 'error');
+        const res = await handle.act(action);
+        if (!res.ok) { await handle.refresh(); toast(t('chat.question.failed'), 'error'); }
         else feed.refresh();
-        return res.ok;
+        return res.ok ? 'native' : false;
       } catch {
-        toast(t('chat.live.actFailed'), 'error');
+        if (!disposed) toast(t('chat.live.actFailed'), 'error');
         return false;
       }
     },
@@ -208,6 +253,8 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
       // Связь есть — миниатюры, не дошедшие из-за сбоя, спрашиваются заново (сбой мог
       // прийтись между опросами, и переписка его не заметила).
       if (ok) images.retry();
+      if (ok && isOffline) rich.retry();
+      if (ok && isOffline) visualizations.retry();
       isOffline = !ok;
       offlineEl.hidden = ok;
       sbar.setConn(ok ? 'connected' : 'reconnecting');
@@ -255,6 +302,8 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
     }
     if (document.querySelector(OPEN_LAYERS)) return;
     if (why === 'returned') {
+      const pane = root.closest('.th-split__pane');
+      if (pane && !pane.contains(document.activeElement)) return;
       // Окно поверх чата закрылось либо человек вернулся на вкладку браузера: чат на экране —
       // фокус в поле ввода, откуда бы он ни вернулся (окно отдаёт его кнопке, что его открыла).
       const view = root.closest('.th-ws-view');
@@ -294,24 +343,25 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
   let wasGone = false;
   const syncGone = (): void => {
     const gone = liveHandle?.absent() ?? false;
+    const native = liveHandle?.state()?.screen.native;
     feed.setAgentGone(gone);
-    composer?.setDisabled(gone);
+    composer?.setDisabled(sessionEnded || gone || (!!native && !native.report));
     goneEl.hidden = !gone || !!thread.querySelector('.th-chat__empty .th-chat__to-term');
     if (wasGone && !gone) claimFocus('returned');
     wasGone = gone;
   };
-  const live = (liveHandle = mountLive({ ...slots, head: stateRow, stop: feed.stopSlot, onTerminalClosed }, session, transport, (state, changed) => {
+  const live = (liveHandle = mountLive({ ...slots, head: stateRow, stop: feed.stopSlot, onTerminalClosed, onSessionEnded }, session, transport, (state, changed, resumed) => {
     syncGone();
+    feed.refreshQuestions();
     ackBell();
     feed.setStateShown(state !== null);
     // Пока агент работает, переписка дочитывается раз в секунду.
     feed.setBusy(state?.screen.kind === 'working');
-    if (changed) feed.refresh();
+    if (changed || resumed) feed.refresh(resumed);
   }));
 
   // Поле ввода — тем, у кого есть право ввода; зрителю места под него нет вовсе.
-  const readOnly = !!transport.clientScope && !transport.clientScope.write;
-  composer = readOnly ? null : mountComposer(slots.composer, session, { transport, live, thread: feed });
+  composer = readOnly ? null : mountComposer(slots.composer, session, { transport, live, thread: feed, context: visualizations.context });
 
   // Текст, набранный в строке агента в терминале, виден над полем (и зрителю — без кнопки).
   // Строка встаёт над рядом управления: тот остаётся вплотную к полю.
@@ -327,6 +377,7 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
     offline: () => isOffline,
     focusInput: () => claimFocus('shown'),
     teardown: () => {
+      disposed = true;
       offOverlay();
       window.clearTimeout(returnTimer);
       document.removeEventListener('visibilitychange', onVisible);
@@ -336,6 +387,10 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
       composer?.teardown();
       live.teardown();
       images.teardown();
+      visualizations.teardown();
+      rich.teardown();
+      activity.teardown();
+      results.teardown();
       feed.teardown();
       sbar.teardown();
       host.replaceChildren();

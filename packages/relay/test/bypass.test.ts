@@ -41,6 +41,18 @@ async function relay(opts: Partial<Parameters<typeof startRelay>[0]> = {}): Prom
   return handle;
 }
 
+it('relay изолирует страницу визуализации без ослабления CSP приложения', async () => {
+  const handle = await relay({ staticDir: path.resolve('packages/web/public') });
+  const response = await fetch(`http://127.0.0.1:${handle.port}/visualization.html`);
+  const csp = response.headers.get('content-security-policy') ?? '';
+  expect(csp).toContain('sandbox allow-scripts');
+  expect(csp).not.toContain('allow-same-origin');
+  expect(csp).toContain("connect-src 'none'");
+  expect(csp).toContain("frame-ancestors 'self'");
+  const app = await fetch(`http://127.0.0.1:${handle.port}/`);
+  expect(app.headers.get('content-security-policy')).toContain("script-src 'self' 'wasm-unsafe-eval';");
+});
+
 interface Inbox {
   next(): Promise<string | Buffer>;
 }
@@ -236,6 +248,42 @@ describe('раздача бандла кусками', () => {
     expect((await fetch(`${base}/_c/${total}/assets/main-abc.js`)).status).toBe(404);
     expect((await fetch(`${base}/_c/0/..%2f..%2fetc%2fpasswd`)).status).toBe(404);
     expect((await fetch(`${base}/__sw-chunked`)).status).toBe(404);
+  });
+
+  it('bootstrap worker fits a short transfer and respects accepted compression', async () => {
+    const { dir } = bundle();
+    const worker = 'self.addEventListener("fetch",e=>e.respondWith(fetch(e.request)));'.repeat(150);
+    fs.writeFileSync(path.join(dir, 'sw.js'), worker);
+    const handle = await relay({ staticDir: dir, chunked: true });
+    const base = `http://127.0.0.1:${handle.port}`;
+    const compressed = await fetch(base + '/sw.js', { headers: { 'accept-encoding': 'br, gzip' } });
+    expect(compressed.headers.get('content-encoding')).toBe('br');
+    expect(compressed.headers.get('vary')).toContain('Accept-Encoding');
+    expect(Number(compressed.headers.get('content-length'))).toBeLessThan(2048);
+    expect(await compressed.text()).toBe(worker);
+    const plain = await fetch(base + '/sw.js', { headers: { 'accept-encoding': 'br;q=0, gzip;q=0, identity' } });
+    expect(plain.headers.get('content-encoding')).toBeNull();
+    expect(await plain.text()).toBe(worker);
+    const chunk = await fetch(base + '/_c/0/assets/main-abc.js');
+    expect((await chunk.arrayBuffer()).byteLength).toBeLessThanOrEqual(2048);
+  });
+
+  it.each([
+    ['gzip', 'gzip'], ['br, gzip', 'br'], ['br;q=0, gzip;q=1', 'gzip'],
+  ])('serves imported worker fragments compressed without a reverse proxy (%s)', async (accept, encoding) => {
+    const { dir } = bundle();
+    const source = 'function notify(){return "worker-bootstrap";}\n'.repeat(40);
+    fs.writeFileSync(path.join(dir, 'assets', 'sw-part-1234abcd.js'), source);
+    const handle = await relay({ staticDir: dir, chunked: true });
+    const response = await fetch(`http://127.0.0.1:${handle.port}/assets/sw-part-1234abcd.js`, { headers: { 'accept-encoding': accept } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('javascript');
+    expect(response.headers.get('content-encoding')).toBe(encoding);
+    expect(response.headers.get('connection')).toBe('close');
+    expect(response.headers.get('vary')).toContain('Accept-Encoding');
+    expect(response.headers.get('cache-control')).toContain('immutable');
+    expect(Number(response.headers.get('content-length'))).toBeLessThanOrEqual(1024);
+    expect(await response.text()).toBe(source);
   });
 
   it('index.html отдаёт загрузчик вместо прямых ссылок на бандл', async () => {

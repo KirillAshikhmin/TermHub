@@ -1,7 +1,10 @@
+import type { VoiceRequest, VoiceResult } from '@termhub/protocol/voice';
+import type { WorkbenchRequest, WorkbenchResult } from '@termhub/protocol/workbench';
 // Обёртка над REST агента: cookie-сессия (same-origin), единый разбор ошибок,
 // 401 на защищённых маршрутах → редирект на экран входа.
 
-import type { ActResult, ChatAction, CommandsResult, LiveResult, ToolDetail } from '@termhub/protocol/chat';
+import type { ActResult, ChatAction, CodexQuestionReply, CommandsResult, LiveResult, ToolDetail } from '@termhub/protocol/chat';
+import type { AssetChunkResult, RichActivity, RichAsset, RichSource } from '@termhub/protocol/rich';
 import { parseCaps } from '@termhub/protocol/capabilities';
 import type { FileContent, FileEntry, SessionInfo } from '@termhub/protocol';
 
@@ -23,6 +26,7 @@ export interface ModeInfo {
 export type SessionPreset = 'zsh' | 'claude' | 'codex' | 'opencode';
 
 export interface CreateSessionInput {
+  agentEvents?: boolean;
   name: string;
   root: string;
   dir: string;
@@ -84,6 +88,11 @@ export interface FileStat {
  *  типы ленты живут на его стороне вместе с чтением файлов беседы, а веб знает только
  *  то, что доезжает по проводу. */
 export interface FeedEntry {
+  assets?: RichAsset[];
+  sources?: RichSource[];
+  activity?: RichActivity[];
+  callId?: string;
+  resultEntry?: true;
   id: string;
   /** Момент, epoch ms. Ноль — метки не было. */
   at: number;
@@ -125,6 +134,7 @@ export interface FeedEntry {
 /** Вопрос агента в переписке (форма провода агента). `answer` — подписи выбранных
  *  вариантов либо свой текст; поля нет — ответа нет (или он за краем окна страницы). */
 export interface FeedQuestion {
+  id?: string;
   text: string;
   header?: string;
   options?: { label: string; hint?: string }[];
@@ -143,6 +153,7 @@ export interface ToolResult {
  *  а от моста relay, когда гость спросил чужую сессию (LAN гостей не знает). Разница
  *  транспортов на экран не выходит: причина — всегда значение, а не исключение. */
 export type FeedFailureReason =
+  | 'session-ended'
   | 'no-agent'
   | 'unknown-format'
   | 'no-transcript'
@@ -153,8 +164,11 @@ export type FeedFailureReason =
 /** Страница ленты. Край беседы — `bof`/`eof`, а НЕ пустой список: страница бывает
  *  пустой на шаге через строку, не влезшую в окно ответа. */
 export interface FeedPage {
+  questionReplies?: CodexQuestionReply[];
   ok: true;
   agent: 'claude' | 'codex' | 'opencode';
+  /** Отпечаток текущей беседы, даже когда страница прочитана из её файла-родителя. */
+  transcript?: string;
   entries: FeedEntry[];
   /** Курсоры краёв отданного куска: `head` — для запроса назад, `tail` — вперёд. */
   head: string;
@@ -203,6 +217,9 @@ export interface FeedOptions {
   usage?: true;
   /** Вместо страницы вернуть подробности действия по курсору его записи (чат). */
   detail?: string;
+  asset?: string;
+  index?: number;
+  offset?: number;
 }
 
 /** Запрос страницы на проводе: один перечень опций на оба транспорта — LAN раскладывает
@@ -218,6 +235,11 @@ export function feedQuery(session: string, opts: FeedOptions): Record<string, st
   if (opts.around) query.around = opts.around;
   if (opts.usage) query.usage = 1;
   if (opts.detail) query.detail = opts.detail;
+  if (opts.asset) {
+    query.asset = opts.asset;
+    if (opts.index !== undefined) query.index = opts.index;
+    query.offset = opts.offset ?? 0;
+  }
   return query;
 }
 
@@ -352,7 +374,13 @@ export const api = {
     for (const [key, value] of Object.entries(feedQuery(session, { detail: cursor }))) q.set(key, String(value));
     return request<DetailResult>('GET', `/api/feed?${q}`);
   },
+  feedAsset: (session: string, cursor: string, index: number, offset = 0) => {
+    const q = new URLSearchParams();
+    for (const [key, value] of Object.entries(feedQuery(session, { asset: cursor, index, offset }))) q.set(key, String(value));
+    return request<AssetChunkResult>('GET', `/api/feed?${q}`);
+  },
   /** Экран агента в панели. Отказ — телом `ok:false` при HTTP 200, как у ленты. */
+  voice: (body: VoiceRequest) => request<VoiceResult>('POST', '/api/voice', { body }),
   live: (session: string) => request<LiveResult>('GET', `/api/live?session=${encodeURIComponent(session)}`),
   act: (session: string, action: ChatAction) => request<ActResult>('POST', '/api/act', { body: { session, action } }),
   /** Список команд. `verify` — просьба сверить его с экраном агента: сверка нажимает клавиши
@@ -381,6 +409,7 @@ export const api = {
     ),
   fileDownloadUrl: (root: string, path: string) =>
     `/api/files/download?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`,
+  workbench: (body: WorkbenchRequest) => request<WorkbenchResult>('POST', '/api/workbench', { body }),
   repo: <T = unknown>(action: string, params: Record<string, unknown>) =>
     request<{ result: T }>('POST', '/api/repo', { body: { action, ...params } }).then((r) => r.result),
   fileOp: <T = unknown>(action: string, params: Record<string, unknown>) =>

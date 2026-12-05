@@ -159,6 +159,8 @@ describe('подпуть @termhub/protocol/chat', () => {
     ) as { exports: Record<string, { default: string }> };
     expect(pkg.exports['./chat']?.default).toBe('./dist/chat.js');
     const source = readFileSync(fileURLToPath(new URL('../src/chat.ts', import.meta.url)), 'utf8');
-    expect(source).not.toMatch(/^import /m);
+    expect(source).not.toMatch(/^import (?!type\b)/m);
+    const rich = readFileSync(fileURLToPath(new URL('../src/rich.ts', import.meta.url)), 'utf8');
+    expect(rich).not.toMatch(/^import (?!type\b)/m);
   });
 });

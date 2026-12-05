@@ -277,7 +277,7 @@ class RelayServer {
       }
       if (decoded.startsWith('/_c/')) return serveChunk(res, decoded, this.opts.staticDir);
     }
-    serveStatic(res, decoded, this.opts.staticDir, this.chunked);
+    serveStatic(res, decoded, this.opts.staticDir, this.chunked, req.headers['accept-encoding']);
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown): void {

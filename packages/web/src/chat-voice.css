@@ -1,0 +1,12 @@
+.th-composer__mic[hidden], .th-voice[hidden] { display: none; }
+.th-composer__mic.is-recording { color: var(--danger, #d44545); border-color: currentColor; }
+.th-composer__mic:disabled { opacity: .45; cursor: default; }
+.th-voice { display: flex; align-items: center; gap: 12px; padding: 7px 2px; color: var(--text-muted); font-size: 13px; text-align: left; }
+.th-voice__status { flex: 1; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.th-voice__cancel { flex: none; min-height: 40px; padding: 6px 10px; border: 0; border-radius: var(--r-md); background: var(--bg-elev-2); color: var(--text); font: inherit; cursor: pointer; }
+.th-voice.is-error { color: var(--danger, #d44545); }
+.th-voice__wave[hidden] { display: none; }
+.th-voice__wave { flex: 1; min-width: 0; height: 44px; box-sizing: border-box; overflow: hidden; padding: 1px 12px; border: 1px solid var(--border-strong); border-radius: var(--r-lg); background: var(--bg-elev); color: var(--text-muted); }
+.th-voice__wave svg { display: block; width: 100%; height: 100%; overflow: hidden; }
+.th-voice__wave line { stroke: currentColor; stroke-width: 2.5px; stroke-linecap: round; }
+.is-voice-recording > .th-composer__field { display: none; }

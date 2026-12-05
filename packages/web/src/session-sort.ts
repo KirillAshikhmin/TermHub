@@ -35,6 +35,7 @@ export function readSortMode(): SortMode {
 export function writeSortMode(mode: SortMode): void {
   try {
     localStorage.setItem(LS_KEY, mode);
+    window.dispatchEvent(new Event('termhub:session-order'));
   } catch {
     // Персист выбора необязателен — режим просто не переживёт перезагрузку.
   }
@@ -56,6 +57,7 @@ export function readManualOrder(): string[] {
 export function writeManualOrder(order: readonly string[]): void {
   try {
     localStorage.setItem(ORDER_KEY, JSON.stringify(order));
+    window.dispatchEvent(new Event('termhub:session-order'));
   } catch {
     // Персист необязателен — порядок просто не переживёт перезагрузку.
   }

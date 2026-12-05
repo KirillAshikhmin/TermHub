@@ -1,3 +1,6 @@
+import { confirmedOfflineScope } from './offline-scope';
+import { offlineStore } from './offline-store';
+import { prepareOfflineShell } from './offline';
 // Экран ленты сессии — пятая вкладка рабочего пространства. Показывает беседу
 // целиком: реплики человека и агента полным текстом, вызовы инструментов — строчкой
 // мелким шрифтом, мышление скрыто за тумблером (у Codex оно всегда пустое, поэтому
@@ -15,17 +18,22 @@
 // Транспорт (LAN/relay) экрану не виден: он зовёт transport.feed() и читает значение.
 
 import { renderChatMarkdown, linkifyPaths, type PathLinker } from './chat-render';
+import type { RichReference } from './rich-markdown';
+import type { VisualizationRef } from './visualization-marker';
 import { createMark, highlightShell, isShellTool } from './chat-color';
 import { mountToolDetail, type ToolDetailHandle } from './chat-tool';
+import { importantChatAction, mountChatActionGroups } from './chat-action-groups';
 import { openCreateModal } from './dashboard';
 import { formatDate } from './format';
 import { t } from './i18n';
+import { sessionEndNotice } from './session-ended';
 import { renderMarkdown } from './markdown';
 import { sfeedHash } from './routes';
 import { mountSessionBar } from './tabs';
 import type { FeedQuestion } from './api';
+import { questionQuote, type QuestionMode, type QuestionPick } from './chat-question';
 import type { FeedEntry, FeedOptions, FeedPage, FeedResult, Transport } from './transport';
-import { errorScreen, iconButton, renderHoloBar, svgIcon, wireToolbar } from './ui';
+import { errorScreen, iconButton, renderHoloBar, svgIcon, wireToolbar, toast } from './ui';
 import { allTokens, formatDuration, formatElapsed, formatTokens, sessionUsage } from './usage';
 import { whenCap } from './capabilities';
 
@@ -35,6 +43,7 @@ const LIMIT = 100;
 const POLL_MS = 3000;
 /** Период приращения, пока агент работает (чат знает это с экрана панели). */
 const FAST_POLL_MS = 1000;
+const RESUME_SYNC_MS = 8000;
 /** Насколько близко к верху надо подлистать, чтобы начать тянуть предыдущие. */
 const NEAR_TOP = 200;
 /** «Внизу» — не дальше двух-трёх строк от конца: палец, остановившийся почти у края,
@@ -65,6 +74,11 @@ export interface FeedHandle {
   searchSlot: HTMLElement;
   /** Снимок загруженных записей, от ранней к поздней. */
   entries(): FeedEntry[];
+  /** Отпечаток открытой беседы, если его сообщил агент. */
+  transcript(): string | undefined;
+  /** После выбора агент ещё показывает прежний журнал или не назвал новый. */
+  awaitingResumeTranscript(): boolean;
+  snapshot(): { entries: FeedEntry[]; window: { bof: boolean; eof: boolean; complete: boolean; skipped: number } };
   /** Дочитать страницу назад. true — страница дочитана и начало ещё впереди,
    *  false — начало беседы достигнуто. null — экрана больше нет: ответа о беседе
    *  не существует, и принимать его за край нельзя. */
@@ -72,7 +86,7 @@ export interface FeedHandle {
   /** Перенести ленту к записи по её курсору и подсветить. */
   jumpTo(cursor: string): Promise<void>;
   /** Запросить приращение сейчас, не дожидаясь опроса (чат зовёт на смену состояния агента). */
-  refresh(): void;
+  refresh(afterResume?: boolean): void;
   /** Отправленное сообщение, которого в транскрипте ещё нет: стоит в конце переписки
    *  с пометкой и исчезает, когда агент запишет реплику с тем же текстом (поле ввода чата). */
   addLocal(text: string, state?: LocalState): LocalMessage;
@@ -90,6 +104,7 @@ export interface FeedHandle {
   /** Агент сейчас работает: приращение просится раз в секунду, а не раз в три. Условия
    *  опроса те же — вкладка активна, страница видима, очередь запросов пуста. */
   setBusy(on: boolean): void;
+  refreshQuestions(): void;
   teardown(): void;
 }
 
@@ -180,15 +195,28 @@ export interface FeedChatOptions {
   linker: PathLinker & { ready: Promise<void> };
   /** Связь с агентом пропала (`false`) или вернулась (`true`): переписка остаётся на экране. */
   onConnection?: (ok: boolean) => void;
+  onSessionEnded?: () => void;
   /** Пустой экран без беседы: узел вместо строки ошибки (приглашение написать запрос,
    *  «агент не запущен»). null — оставить обычный отказ. */
   emptyState?: (reason: 'no-transcript' | 'no-agent') => HTMLElement | null;
   /** Миниатюры картинок под сообщениями человека и агента (`chat-images.ts`). */
   images?: { attach(box: HTMLElement, text: string): void };
+  visualization?: (ref: VisualizationRef) => HTMLElement;
+  rich?: { reference(ref: RichReference): HTMLElement; attach(entry: FeedEntry, box: HTMLElement): void; register(entries: FeedEntry[]): void };
+  onEntries?: (entries: FeedEntry[], complete: boolean) => void;
+  /** Агент впервые назвал отпечаток беседы или он изменился. */
+  onTranscript?: () => void;
+  /** Подтверждённая замена транскрипта после cursor-stale, не обычный прыжок по истории. */
+  onReset?: () => void;
+  /** Старая локальная отправка больше не относится к выбранной беседе. */
+  onConversationChanged?: () => void;
+  /** Дополнительные вложения, появившиеся при раскрытии/перепроверке действия. */
+  onResult?: (entry: FeedEntry) => void;
   /** Ответить на вопрос из его записи в переписке: вариант неотвеченного вопроса становится
    *  кнопкой. Ждёт ли вопрос ответа на экране агента, решает получатель; `true` — ответ
    *  ушёл агенту. Нет — запись вопроса только читается. */
-  onAnswer?: (question: FeedQuestion, pick: { label: string } | { text: string }) => Promise<boolean>;
+  questionMode?: (question: FeedQuestion, codex: boolean) => QuestionMode;
+  onAnswer?: (entry: FeedEntry, question: FeedQuestion, pick: QuestionPick, mode: QuestionMode) => Promise<'native' | 'message' | false>;
 }
 
 /** Монтирует ленту сессии в host. */
@@ -335,11 +363,21 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
 
   // ── Состояние окна ленты ─────────────────────────────────────────────
   let items: FeedEntry[] = [];
+  const entryNodes = new Map<string, HTMLElement>();
+  const questionViews = new Map<FeedQuestion, () => void>();
+  const recordedAnswers = new Map<string, string[]>();
+  const replyKey = (file: string, call: string, target: string | number) => JSON.stringify([file, call, target]);
+  const messageReplies = new WeakSet<FeedQuestion>();
+  const refreshQuestions = (): void => { for (const refresh of questionViews.values()) refresh(); };
   let seen = new Set<string>();
   let agent: 'claude' | 'codex' | 'opencode' = 'claude';
   // До первой страницы чья это беседа неизвестно — значка нет, а не «Claude» наугад.
   let agentKnown = false;
   let headCursor = '';
+  let transcript: string | undefined;
+  let feedRevision = 0;
+  let resumeRead: { previous: string | undefined; until: number } | undefined;
+  let resumeTranscriptUnconfirmed = false;
   let tailCursor = '';
   let bof = false;
   // Достигнут ли конец беседы загруженным окном: после прыжка к находке — нет.
@@ -352,35 +390,58 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   // Устаревший курсор лечится молча — но ровно один раз на действие.
   let staleRetried = false;
   let disposed = false;
+  const endNotice = sessionEndNotice(transport, session, () => {
+    clearNotice();
+    chat?.onSessionEnded?.();
+  });
   let highlightTimer = 0;
   // Последний запрос не дошёл (обрыв связи): в чате опрос продолжается и без `live`,
   // чтобы состояние обновилось само, как только связь вернётся.
   let offline = false;
+  let fillingViewport = false;
+  let stalledFillCursor: string | undefined;
 
   const nearBottom = (): boolean => listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight <= NEAR_BOTTOM;
   const paintFab = (): void => {
     fab.hidden = nearBottom();
   };
+  let seenHeight = -1;
+  let seenScrollHeight = -1;
+  let bottomOnShow = false;
+  const rememberSize = (): void => {
+    // display:none обнуляет геометрию, но не отменяет прежнее положение в беседе.
+    if (listEl.clientHeight === 0) return;
+    seenHeight = listEl.clientHeight;
+    seenScrollHeight = listEl.scrollHeight;
+  };
   const toBottom = (): void => {
+    bottomOnShow = !!chat && listEl.clientHeight === 0;
+    if (bottomOnShow) return;
     listEl.scrollTop = listEl.scrollHeight;
+    rememberSize();
     paintFab();
   };
   fab.addEventListener('click', toBottom);
 
-  // В чате поле ввода лежит в потоке под перепиской и отнимает у неё высоту, пока растёт;
-  // scrollTop при этом на месте, и низ уезжает под край. Был у низа до смены высоты — идём
-  // за ним (и при возврате высоты после отправки); читающего выше не трогаем.
-  let seenHeight = -1;
+  // Меняется и область переписки (поле ввода, показ вкладки), и сами сообщения
+  // (шрифты, изображения, виджеты). Проверяем близость к низу по ПРЕЖНИМ размерам:
+  // после догрузки текущий scrollHeight уже оставил бы нас посреди истории.
   const heightWatch =
     chat && typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => {
-          const prev = seenHeight;
-          seenHeight = listEl.clientHeight;
-          if (prev < 0 || prev === seenHeight) return;
-          if (listEl.scrollHeight - listEl.scrollTop - prev <= NEAR_BOTTOM) toBottom();
+          if (disposed || listEl.clientHeight === 0) return;
+          const prevHeight = seenHeight;
+          const prevScrollHeight = seenScrollHeight;
+          rememberSize();
+          if (bottomOnShow) toBottom();
+          else if (prevHeight >= 0 && (prevHeight !== seenHeight || prevScrollHeight !== seenScrollHeight)
+            && prevScrollHeight - listEl.scrollTop - prevHeight <= NEAR_BOTTOM) toBottom();
+          paintFab();
+          void fillViewport();
         })
       : null;
   heightWatch?.observe(listEl);
+  for (const child of listEl.children) heightWatch?.observe(child);
 
   const showNotice = (text: string, reason?: string): void => {
     noticeEl.hidden = false;
@@ -447,6 +508,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   // прерванное действие результата не получит никогда.
   const RUNNING_CHECK = 6;
   const running = new Map<HTMLElement, ToolDetailHandle>();
+  const actionGroups = chat ? mountChatActionGroups(itemsEl, paintFab) : null;
   let settling = false;
   const settleRunning = async (): Promise<void> => {
     if (settling || running.size === 0) return;
@@ -465,9 +527,12 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   /** Одна запись. Вид определяется только `kind`: ветки не рисуем — их не бывает. */
   const renderEntry = (entry: FeedEntry, prev: FeedEntry | undefined): HTMLElement => {
     const box = document.createElement('div');
+    entryNodes.set(entry.id, box);
     box.className = `th-feed__entry th-feed__entry--${entry.kind}`;
     box.dataset.kind = entry.kind;
     if (entry.cursor) box.dataset.cursor = entry.cursor;
+    const rich = !!chat && !!(entry.assets?.length || entry.sources?.length || entry.activity?.length);
+    if (rich) box.dataset.rich = 'true';
 
     if (chat && entry.kind === 'tool' && entry.questions?.length) return renderQuestion(box, entry, chat.linker);
 
@@ -475,7 +540,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       // Вопрос агента — не действие: кнопка «действия» его не прячет. Без чата он едет
       // прежней строкой, текст вопроса целиком лежит в самой записи.
       if (entry.questions?.length) box.dataset.kind = 'question';
-      else box.hidden = !showActions;
+      else box.hidden = !showActions && !rich;
       // Подряд идущие вызовы читаются одним столбиком — соседа помечаем, чтобы CSS
       // убрал зазор между ними.
       if (prev?.kind === 'tool') box.classList.add('is-cont');
@@ -515,18 +580,44 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
         // Раскрытие — только у действий, у которых агент назвал подробности.
         if (entry.detail && entry.cursor) {
           const cursor = entry.cursor;
-          const handle = mountToolDetail(box, entry, () => transport.feedDetail(session, cursor));
+          const assetKey = (asset: NonNullable<FeedEntry['assets']>[number]): string => asset.path ? `path:${asset.path}`
+            : asset.url ? `url:${asset.url}` : asset.ref ? `asset:${asset.ref.cursor}:${asset.ref.index}` : JSON.stringify(asset);
+          const shownAssets = new Set((entry.assets ?? []).map(assetKey));
+          const shownSources = new Set((entry.sources ?? []).map((source) => source.id));
+          const handle = mountToolDetail(box, entry, () => transport.feedDetail(session, cursor), (detail) => {
+            const assets = (detail.assets ?? []).filter((asset) => {
+              const key = assetKey(asset);
+              if (shownAssets.has(key)) return false;
+              shownAssets.add(key);
+              return true;
+            });
+            const sources = (detail.sources ?? []).filter((source) => {
+              if (shownSources.has(source.id)) return false;
+              shownSources.add(source.id);
+              return true;
+            });
+            // Карточка результата видна и при закрытых подробностях. Повторная
+            // проверка pending не заменяет уже открытый просмотр той же карточки.
+            if (assets.length || sources.length) {
+              const result={...entry,assets,sources,activity:detail.activity};
+              chat.rich?.attach(result,box);chat.onResult?.(result);
+            }
+            if (assets.length || sources.length || detail.activity?.length) box.dataset.rich = 'true';
+            actionGroups?.refresh();
+          });
           if (entry.result?.state === 'running') running.set(box, handle);
         }
       }
+      chat?.rich?.attach(entry, box);
       return box;
     }
 
     if (entry.kind === 'note' && (entry.note === 'agent-start' || entry.note === 'agent-done' || entry.note === 'agent-message')) {
-      return renderAgentEvent(box, entry);
+      renderAgentEvent(box, entry); chat?.rich?.attach(entry, box); return box;
     }
 
     if (entry.kind === 'note') {
+      chat?.rich?.attach(entry, box);
       const label = document.createElement('span');
       label.className = 'th-feed__notelabel';
       const kept = entry.note === 'compacted' ? entry.retained : undefined;
@@ -595,11 +686,12 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     if (entry.kind === 'human') text.textContent = entry.text;
     else {
       text.classList.add('th-feed__md');
-      text.append(chat ? renderChatMarkdown(entry.text, chat.linker) : renderMarkdown(entry.text));
+      text.append(chat ? renderChatMarkdown(entry.text, chat.linker, entry.kind === 'agent' ? chat.visualization : undefined, chat.rich?.reference) : renderMarkdown(entry.text));
     }
     if (chat && entry.kind !== 'thinking') box.append(text);
     else box.append(meta, text);
     if (entry.kind !== 'thinking') chat?.images?.attach(box, entry.text);
+    chat?.rich?.attach(entry, box);
     if (entry.truncated) {
       const cut = document.createElement('div');
       cut.className = 'th-feed__cut';
@@ -637,19 +729,33 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       text.className = 'th-q__text th-feed__md';
       text.append(renderChatMarkdown(q.text, linker));
       body.append(text);
-      const given = q.answer ?? [];
-      const labels = new Set((q.options ?? []).map((o) => o.label));
-      const pick = q.answer === undefined && !q.multi && entry.questions!.length === 1 ? chat?.onAnswer : undefined;
+      const codex = entry.tool === 'request_user_input_async' || entry.tool === 'request_user_input';
+      const selectable = chat?.onAnswer && !q.multi && (codex || entry.questions!.length === 1);
+      const status = document.createElement('div');
+      status.className = 'th-q__status';
+      status.setAttribute('role', 'status');
+      body.append(status);
+      let mode: QuestionMode = 'unavailable';
+      let busy = false;
+      const submit = async (choice: QuestionPick): Promise<void> => {
+        if (busy || q.answer !== undefined || mode === 'unavailable' || !questionViews.has(q)) return;
+        busy = true;
+        sync();
+        try {
+          const sent = await chat?.onAnswer?.(entry, q, choice, mode);
+          if (sent && q.answer === undefined) {
+            q.answer = ['label' in choice ? choice.label : choice.text];
+            if (sent === 'message') messageReplies.add(q);
+          }
+        } finally { busy = false; sync(); }
+      };
+      const options = new Map<HTMLElement, string>();
       if (q.options?.length) {
         const list = document.createElement('ul');
         list.className = 'th-q__options';
         for (const o of q.options) {
           const li = document.createElement('li');
           li.className = 'th-q__option';
-          if (given.includes(o.label)) {
-            li.classList.add('is-chosen');
-            li.setAttribute('aria-label', t('feed.question.chosen', { text: o.label }));
-          }
           const label = document.createElement('span');
           label.className = 'th-q__label';
           label.textContent = o.label;
@@ -660,86 +766,75 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
             hint.textContent = o.hint;
             li.append(hint);
           }
-          if (pick) {
-            li.classList.add('is-pickable');
-            li.setAttribute('role', 'button');
-            li.tabIndex = 0;
-            const run = (): void => {
-              if (list.classList.contains('is-busy') || li.dataset.answered) return;
-              list.classList.add('is-busy');
-              void pick(q, { label: o.label })
-                .then((sent) => {
-                  if (!sent) return;
-                  // Запись уже загружена и заново с агента не придёт (лента дочитывает только
-                  // новое): ответ отмечается на месте, варианты перестают быть кнопками.
-                  q.answer = [o.label];
-                  li.classList.add('is-chosen');
-                  li.setAttribute('aria-label', t('feed.question.chosen', { text: o.label }));
-                  for (const other of list.querySelectorAll<HTMLElement>('.is-pickable')) {
-                    other.classList.remove('is-pickable');
-                    other.removeAttribute('role');
-                    other.removeAttribute('tabindex');
-                    other.dataset.answered = '1';
-                  }
-                })
-                .finally(() => list.classList.remove('is-busy'));
-            };
-            li.addEventListener('click', run);
-            li.addEventListener('keydown', (ev) => {
+          if (selectable) {
+            li.addEventListener('click', () => void submit({ label: o.label }));
+            li.addEventListener('keydown', ev => {
               if (ev.key !== 'Enter' && ev.key !== ' ') return;
               ev.preventDefault();
-              run();
+              void submit({ label: o.label });
             });
           }
+          options.set(li, o.label);
           list.append(li);
         }
         body.append(list);
       }
-      // Вопрос без вариантов и без ответа: поле своего ответа прямо в записи.
-      if (pick && !q.options?.length) {
-        const row = document.createElement('div');
+      const row = document.createElement('form');
+      const input = document.createElement('input');
+      const send = document.createElement('button');
+      if (selectable && (codex || !options.size) && !q.answer) {
         row.className = 'th-q__own';
-        const input = document.createElement('input');
         input.type = 'text';
         input.className = 'th-q__input';
         input.placeholder = t('feed.question.own');
-        input.setAttribute('aria-label', t('feed.question.own'));
-        const send = document.createElement('button');
-        send.type = 'button';
+        input.setAttribute('aria-label', input.placeholder);
+        send.type = 'submit';
         send.className = 'th-q__send';
         send.textContent = t('feed.question.send');
-        const run = (): void => {
-          const text = input.value.trim();
-          if (!text || send.disabled) return;
-          send.disabled = true;
-          void pick(q, { text })
-            .then((sent) => {
-              if (!sent) return;
-              q.answer = [text];
-              const line = document.createElement('div');
-              line.className = 'th-q__answer';
-              line.textContent = t('feed.question.answer', { text });
-              row.replaceWith(line);
-            })
-            .finally(() => {
-              send.disabled = false;
-            });
-        };
-        send.addEventListener('click', run);
-        input.addEventListener('keydown', (ev) => {
-          if (ev.key !== 'Enter') return;
+        row.addEventListener('submit', ev => {
           ev.preventDefault();
-          run();
+          if (input.value.trim()) void submit({ text: input.value.trim() });
         });
         row.append(input, send);
         body.append(row);
       }
-      for (const own of given.filter((a) => !labels.has(a))) {
-        const line = document.createElement('div');
-        line.className = 'th-q__answer';
-        line.textContent = t('feed.question.answer', { text: own });
-        body.append(line);
-      }
+      let previousMode: QuestionMode | undefined;
+      let previousBusy: boolean | undefined;
+      const sync = (): void => {
+        mode = selectable ? chat?.questionMode?.(q, codex) ?? 'native' : 'unavailable';
+        if (!q.answer && previousMode === mode && previousBusy === busy) return;
+        previousMode = mode;
+        previousBusy = busy;
+        const enabled = selectable && !q.answer && !busy && mode !== 'unavailable';
+        const key = messageReplies.has(q) ? 'sentMessage' : codex && selectable && !q.answer ? mode : undefined;
+        const caption = key ? t(`chat.question.${key}`) : '';
+        if (status.textContent !== caption) status.textContent = caption;
+        status.hidden = !caption;
+        for (const [li, label] of options) {
+          const chosen = q.answer?.includes(label) ?? false;
+          li.classList.toggle('is-chosen', chosen);
+          li.classList.toggle('is-pickable', Boolean(enabled));
+          if (enabled) { li.setAttribute('role', 'button'); li.tabIndex = 0; }
+          else { li.removeAttribute('role'); li.removeAttribute('tabindex'); }
+          if (chosen) li.setAttribute('aria-label', t('feed.question.chosen', { text: label }));
+        }
+        input.disabled = send.disabled = !enabled;
+        if (q.answer) {
+          row.remove();
+          if (!body.querySelector('.th-q__answer')) {
+            const labels = new Set(options.values());
+            for (const own of q.answer.filter(a => !labels.has(a))) {
+              const line = document.createElement('div');
+              line.className = 'th-q__answer';
+              line.textContent = t('feed.question.answer', { text: own });
+              body.append(line);
+            }
+          }
+          questionViews.delete(q);
+        }
+      };
+      if (selectable && !q.answer) questionViews.set(q, sync);
+      sync();
       item.append(mark, body);
       box.append(item);
     }
@@ -805,9 +900,11 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   actionsToggle.addEventListener('change', () => {
     showActions = actionsToggle.checked;
     try { localStorage.setItem(HIDE_ACTIONS_KEY, showActions ? '0' : '1'); } catch { /* необязательная настройка */ }
-    for (const el of itemsEl.querySelectorAll<HTMLElement>('[data-kind="tool"]')) el.hidden = !showActions;
+    if (actionGroups) actionGroups.setVisible(showActions);
+    else for (const el of itemsEl.querySelectorAll<HTMLElement>('[data-kind="tool"]')) el.hidden = !showActions && el.dataset.rich !== 'true';
     paintButtons();
     paintHits(lastHits);
+    void fillViewport();
   });
 
   toggle.addEventListener('change', () => {
@@ -818,6 +915,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     // Находки на мышление зависят от того же тумблера: включили — открылись
     // обратно, выключили — перестали притворяться доступными (см. jumpable).
     paintHits(lastHits);
+    void fillViewport();
   });
 
   // Окно заменили целиком (прыжок к находке, хвост заново): снимок поиска сделан
@@ -826,7 +924,12 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   let windowReplaced = (): void => {};
 
   const resetWindow = (): void => {
+    stalledFillCursor = undefined;
     items = [];
+    entryNodes.clear();
+    questionViews.clear();
+    recordedAnswers.clear();
+    actionGroups?.reset();
     seen = new Set<string>();
     itemsEl.replaceChildren();
     running.clear();
@@ -849,6 +952,10 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     const i = locals.indexOf(rec);
     if (i >= 0) locals.splice(i, 1);
     rec.el.remove();
+  };
+  const conversationChanged = (): void => {
+    for (const rec of [...locals]) dropLocal(rec);
+    chat?.onConversationChanged?.();
   };
   /** Пришла реплика человека: снимаем локальную запись с тем же текстом. Агент мог
    *  записать реплику иначе (вложение стало «[Image #1]») — тогда уходит старейшая из
@@ -896,7 +1003,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
         b.type = 'button';
         b.className = 'th-feed__local-btn';
         b.textContent = action.label;
-        b.addEventListener('click', () => action.run());
+        b.addEventListener('click', () => {
+          if (locals.includes(rec) && b.parentElement === status) action.run();
+        });
         status.append(b);
       }
     };
@@ -922,6 +1031,11 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   /** Вклеивает страницу в окно и возвращает, сколько записей действительно прибавилось
    *  (склейка беседы приезжает одной и той же записью в обеих соседних страницах). */
   const applyPage = (pageData: FeedPage, where: 'prepend' | 'append'): number => {
+    if (pageData.transcript !== undefined && pageData.transcript !== transcript) {
+      transcript = pageData.transcript;
+      resumeTranscriptUnconfirmed = false;
+      chat?.onTranscript?.();
+    }
     agent = pageData.agent;
     agentKnown = true;
     live = pageData.live;
@@ -938,7 +1052,40 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
         bof = pageData.bof;
       }
     }
+    for (const reply of pageData.questionReplies ?? []) {
+      recordedAnswers.set(replyKey(reply.file, reply.callId, reply.target), reply.answer);
+    }
     const fresh = pageData.entries.filter((e) => !seen.has(e.id));
+    if (chat && (pageData.questionReplies?.length || fresh.some(e => e.questions || e.kind === 'human' && e.text.startsWith('> ')))) {
+      const timeline = where === 'prepend' ? [...fresh, ...items] : [...items, ...fresh];
+      const byQuote = new Map<string, FeedQuestion | null>();
+      for (const entry of timeline) {
+        if (entry.tool === 'request_user_input_async' || entry.tool === 'request_user_input') {
+          for (const [index, q] of (entry.questions ?? []).entries()) {
+            const file = entry.cursor?.split(':', 1)[0];
+            const target = entry.tool === 'request_user_input' ? q.id : index;
+            if (file && entry.callId && target !== undefined) {
+              const recorded = recordedAnswers.get(replyKey(file, entry.callId, target));
+              if (recorded && !q.answer) { q.answer = recorded; questionViews.get(q)?.(); }
+            }
+            const quote = questionQuote(q.text);
+            // Repeated identical prompts have no unique quoted-message identity.
+            byQuote.set(quote, byQuote.has(quote) ? null : q);
+          }
+        } else if (entry.kind === 'human' && entry.text.startsWith('> ')) {
+          const end = entry.text.indexOf('\n\n');
+          if (end < 0 || entry.truncated) continue;
+          const q = byQuote.get(entry.text.slice(0, end + 2));
+          const reply = entry.text.slice(end + 2).trim();
+          if (q && !q.answer && reply) {
+            q.answer = [reply];
+            messageReplies.add(q);
+            questionViews.get(q)?.();
+          }
+        }
+      }
+    }
+    chat?.rich?.register(where === 'prepend' ? [...fresh, ...items] : [...items, ...fresh]);
     for (const e of fresh) seen.add(e.id);
     if (where === 'append') for (const e of fresh) if (e.kind === 'human') settleLocal(e.text);
     if (fresh.length > 0) {
@@ -949,8 +1096,10 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
         const wasTop = listEl.scrollTop;
         itemsEl.prepend(frag);
         items = [...fresh, ...items];
+        actionGroups?.update(items, entryNodes, showActions);
         // Листающий историю не должен дёргаться: держим под пальцем ту же запись.
         listEl.scrollTop = wasTop + (listEl.scrollHeight - wasHeight);
+        rememberSize();
       } else {
         // «Внизу ли» решается здесь, в момент вклейки, а не перед запросом: за время
         // ответа пользователь мог уйти листать историю — или, наоборот, дойти до низа.
@@ -962,12 +1111,14 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
         }
         itemsEl.append(frag);
         items = [...items, ...fresh];
+        actionGroups?.update(items, entryNodes, showActions);
         if (stick) toBottom();
       }
     }
     paintHeader();
     paintEdge();
     paintFab();
+    chat?.onEntries?.(items, bof && eof && complete && skipped === 0);
     return fresh.length;
   };
 
@@ -975,20 +1126,27 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
    *  `'stale'` — курсор протух и хвост стоит взять заново. */
   let answered = false;
   const ask = async (opts: FeedOptions): Promise<FeedPage | 'stale' | null> => {
+    if (disposed || endNotice.ended) return null;
+    const revision = feedRevision;
     let res: FeedResult;
     try {
       res = await transport.feed(session, { limit: LIMIT, ...opts });
     } catch {
-      if (!disposed) {
+      if (!disposed && !endNotice.ended && revision === feedRevision) {
         offline = true;
         chat?.onConnection?.(false);
         showNotice(t('feed.loadError'));
       }
       return null;
     }
-    if (disposed) return null;
+    if (disposed || endNotice.ended || revision !== feedRevision) return null;
+    if (!res.ok && res.reason === 'session-ended') {
+      endNotice.show();
+      return null;
+    }
     // Первый ответ тоже называется: шапке чата нужен статус «подключено», а не только
     // возврат после обрыва.
+    if (res.ok && (offline || !noticeEl.hidden)) stalledFillCursor = undefined;
     if (offline || !answered) {
       offline = false;
       answered = true;
@@ -1028,19 +1186,34 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     return run;
   };
 
+  const transcriptChanged = (page: FeedPage): boolean =>
+    transcript !== undefined && page.transcript !== undefined && page.transcript !== transcript;
+
   /** Взять хвост беседы заново — с нуля, окном по умолчанию. Внутри очереди его
    *  зовут напрямую: через enqueue он ждал бы сам себя. */
-  const tailJob = async (): Promise<void> => {
+  const tailJob = async (replaced = false, resume?: NonNullable<typeof resumeRead>): Promise<void> => {
     try {
       const pageData = await ask({});
+      if (resume) {
+        if (resume !== resumeRead) return;
+        const resolved = pageData && pageData !== 'stale' && (resume.previous === undefined || transcriptChanged(pageData));
+        if (!resolved && Date.now() < resume.until) return;
+        // Обычный опрос обнаружит новый отпечаток и после завершения ожидания.
+        resumeRead = undefined;
+      }
       if (!pageData || pageData === 'stale') return;
+      const switched = transcriptChanged(pageData);
       resetWindow();
+      // Пока ждём отпечаток после /resume, пользователь может начать новую отправку.
+      if (switched || (replaced && !resume)) conversationChanged();
+      if (replaced || switched) chat?.onReset?.();
       applyPage(pageData, 'append');
       toBottom();
       windowReplaced();
     } finally {
       edgeSaysFirstLoad = false;
       paintEdge();
+      void fillViewport();
     }
   };
 
@@ -1053,9 +1226,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       for (;;) {
         const pageData = await ask({ before: headCursor });
         if (disposed) return null;
-        if (pageData === 'stale') {
+        if (pageData === 'stale' || (pageData && transcriptChanged(pageData))) {
           staleRetried = true;
-          await tailJob();
+          await tailJob(true, resumeRead);
           return !bof;
         }
         if (!pageData) return !bof;
@@ -1073,16 +1246,18 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
 
   const newerJob = async (): Promise<void> => {
     if (disposed) return;
+    if (resumeRead) return tailJob(true, resumeRead);
     const pageData = await ask({ after: tailCursor });
     if (disposed) return;
-    if (pageData === 'stale') {
+    if (pageData === 'stale' || (pageData && transcriptChanged(pageData))) {
       staleRetried = true;
-      await tailJob();
+      await tailJob(true, resumeRead);
       return;
     }
     if (!pageData) return;
     const moved = pageData.tail !== tailCursor;
     applyPage(pageData, 'append');
+    void fillViewport();
     if (moved) void settleRunning();
   };
 
@@ -1094,6 +1269,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       (el) => el.dataset.cursor === cursor,
     );
     if (group.length === 0) return;
+    for (const el of group) actionGroups?.reveal(el);
     // Вести надо к ВИДИМОЙ записи строки: отметка на скрытом мышлении прокруткой не
     // показывается, и переход доехал бы до человека без единого следа.
     let target = group.find((el) => !el.hidden);
@@ -1105,7 +1281,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       target.hidden = false;
     }
     for (const el of group) el.classList.add('is-hit');
+    bottomOnShow = false;
     target.scrollIntoView?.({ block: 'center' });
+    rememberSize();
     window.clearTimeout(highlightTimer);
     highlightTimer = window.setTimeout(() => {
       for (const el of group) el.classList.remove('is-hit');
@@ -1115,9 +1293,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   const jumpJob = async (cursor: string): Promise<void> => {
     const pageData = await ask({ around: cursor });
     if (disposed) return;
-    if (pageData === 'stale') {
+    if (pageData === 'stale' || (pageData && transcriptChanged(pageData))) {
       staleRetried = true;
-      await tailJob();
+      await tailJob(true, resumeRead);
       return;
     }
     if (!pageData) return;
@@ -1147,6 +1325,24 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     return run;
   };
 
+  // Скрытые действия и размышления занимают место на странице API, но не в окне чата.
+  async function fillViewport(): Promise<void> {
+    if (!chat || fillingViewport) return;
+    fillingViewport = true;
+    try {
+      while (!disposed && !endNotice.ended && !offline && !resumeRead && !bof &&
+        headCursor && headCursor !== stalledFillCursor && shown() &&
+        listEl.clientHeight > 0 && listEl.scrollHeight <= listEl.clientHeight) {
+        const before = headCursor;
+        if (!await loadOlder()) break;
+        if (headCursor === before) {
+          stalledFillCursor = before;
+          break;
+        }
+      }
+    } finally { fillingViewport = false; }
+  }
+
   let newerInQueue = false;
   const loadNewer = async (): Promise<void> => {
     if (disposed || newerInQueue) return;
@@ -1156,6 +1352,21 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     } finally {
       newerInQueue = false;
     }
+  };
+  const refresh = (afterResume = false): void => {
+    if (disposed) return;
+    if (!afterResume) {
+      void loadNewer();
+      return;
+    }
+    feedRevision += 1;
+    const read = resumeRead = { previous: transcript, until: Date.now() + RESUME_SYNC_MS };
+    conversationChanged();
+    resumeTranscriptUnconfirmed = true;
+    // После выбора ждём текущую беседу запросом без курсора, даже если старый запрос в полёте.
+    void enqueue(async () => {
+      if (resumeRead === read) await tailJob(true, read);
+    });
   };
 
   const jumpTo = (cursor: string): Promise<void> => enqueue(() => jumpJob(cursor));
@@ -1197,7 +1408,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   /** Находку можно открыть, только если у неё есть точка прыжка и её запись не
    *  спрятана тумблером мышления — иначе клик либо не имеет цели вовсе (веха
    *  склейки без курсора), либо вёл бы к записи, которой сейчас не видно в ленте. */
-  const jumpable = (hit: FeedHit): boolean => Boolean(hit.cursor) && (hit.entry.kind !== 'thinking' || showThinking) && (hit.entry.kind !== 'tool' || showActions || Boolean(hit.entry.questions?.length));
+  const jumpable = (hit: FeedHit): boolean => Boolean(hit.cursor) && (hit.entry.kind !== 'thinking' || showThinking)
+    && (hit.entry.kind !== 'tool' || showActions || Boolean(hit.entry.questions?.length)
+      || Boolean(chat && importantChatAction(hit.entry, entryNodes.get(hit.entry.id))));
 
   const paintHits = (found: FeedHit[]): void => {
     lastHits = found;
@@ -1340,18 +1553,20 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     const view = main.closest('.th-ws-view');
     return document.visibilityState === 'visible' && (!view || view.classList.contains('is-active'));
   };
+  if (chat) document.addEventListener('visibilitychange', fillViewport);
   // Таймер один, с шагом в секунду: работающий агент опрашивается каждым шагом,
   // остальное время — каждым третьим (ADR 0028).
   let busyAgent = false;
   let sincePoll = 0;
   const timer = window.setInterval(() => {
     sincePoll += FAST_POLL_MS;
-    if (!busyAgent && sincePoll < POLL_MS) return;
+    if (!busyAgent && !resumeRead && sincePoll < POLL_MS) return;
     sincePoll = 0;
     // Запросы не копим: пока очередь не пуста, следующего продолжения не просим.
-    if (disposed || queueDepth > 0 || !(live || offline || busyAgent) || !shown()) return;
+    // Живой экран чата может опережать определитель беседы и его флаг `live`.
+    if (disposed || endNotice.ended || queueDepth > 0 || !(resumeRead || live || offline || stateShown || busyAgent) || !shown()) return;
     // Первая загрузка не удалась — продолжать нечего, берём хвост заново.
-    void (offline && items.length === 0 ? enqueue(tailJob) : loadNewer());
+    void (offline && items.length === 0 && !resumeRead ? enqueue(tailJob) : loadNewer());
   }, FAST_POLL_MS);
   // Корни проводника приехали позже первых записей — пути в них становятся ссылками.
   if (chat) {
@@ -1372,7 +1587,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   // Спрашивается при открытии и раз в 30 с, пока вкладка на экране; у агента без
   // возможности `usage` счётчика нет вовсе. Отказ (нет агента, opencode) счётчик прячет.
   const refreshUsage = async (): Promise<void> => {
-    if (!(await whenCap('usage', transport)) || disposed) return;
+    if (disposed || endNotice.ended || !(await whenCap('usage', transport)) || disposed || endNotice.ended) return;
     try {
       const res = await sessionUsage(transport, session);
       if (disposed) return;
@@ -1394,16 +1609,39 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   }, 30_000);
   void refreshUsage();
 
+  const saveOffline = iconButton('download', t('offline.save'), () => {
+    saveOffline.disabled = true;
+    void (async () => {
+      try {
+        const scope = await confirmedOfflineScope(transport, session);
+        if (disposed) return;
+        const lease = await offlineStore.registerScope(scope);
+        if (disposed) return;
+        await offlineStore.save(lease, { session, title: session, sourceLabel: location.host,
+          entries: [...items], window: { bof, eof, complete, skipped } });
+        const shell = await prepareOfflineShell();
+        if (!disposed) toast(t(shell === 'ready' ? 'offline.shellReady' : shell === 'unavailable' ? 'offline.shellUnavailable' : 'offline.shellFailed'));
+      } catch { if (!disposed) toast(t('offline.error'), 'error'); }
+      finally { if (!disposed) saveOffline.disabled = false; }
+    })();
+  });
+  saveOffline.classList.add('th-feed__tool'); saveOffline.dataset.saveOffline = '';
+  head.append(saveOffline);
+
   return {
     el: main,
     searchSlot,
     entries: () => [...items],
+    transcript: () => transcript,
+    awaitingResumeTranscript: () => resumeTranscriptUnconfirmed,
+    snapshot: () => ({ entries: [...items], window: { bof, eof, complete, skipped } }),
     loadOlder,
     jumpTo,
-    refresh: () => void loadNewer(),
+    refresh,
     addLocal,
     stateSlot,
     stopSlot,
+    refreshQuestions,
     setStateShown: (on) => {
       stateShown = on;
       paintHeader();
@@ -1411,6 +1649,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     setAgentGone: (on) => {
       if (agentGone === on) return;
       agentGone = on;
+      if (on) resumeRead = undefined;
       if (on && noticeReason === 'no-agent') clearNotice();
       paintHeader();
     },
@@ -1419,11 +1658,17 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     },
     teardown: () => {
       disposed = true;
+      endNotice.dispose();
       window.clearInterval(usageTimer);
       window.clearInterval(timer);
       window.clearTimeout(highlightTimer);
       window.clearTimeout(searchTimer);
+      document.removeEventListener('visibilitychange', fillViewport);
       heightWatch?.disconnect();
+      actionGroups?.reset();
+      entryNodes.clear();
+      questionViews.clear();
+      recordedAnswers.clear();
       sbar?.teardown();
       host.replaceChildren();
     },

@@ -5,6 +5,8 @@
 // Модуль намеренно без зависимостей: веб тянет его подпутём `@termhub/protocol/chat`,
 // чтобы в LAN-бандл не уехал libsodium, который тянет корневой index.
 
+import type { RichActivity, RichAsset, RichSource } from './rich.js';
+
 export type AgentId = 'claude' | 'codex';
 
 /** Что сейчас на экране агента. `unknown` — экран не узнан: кнопок по догадке нет. */
@@ -39,12 +41,22 @@ export interface ScreenStep {
   submit?: boolean;
 }
 
+export interface CodexQuestionReply {
+  file: string;
+  callId: string;
+  /** Async question index or the id supplied to request_user_input. */
+  target: number | string;
+  answer: string[];
+}
+
 export interface ScreenQuestion {
   /** Отпечаток заголовка, вариантов и тела — `questionStamp`. */
   stamp: string;
   title: string;
   /** Что агент показал над вопросом: команда, правка, пояснение. */
   body?: string;
+  /** Для Bash заголовок описывает действие, body содержит команду, notice — пояснение CLI под ней. */
+  permission?: { tool: 'Bash'; notice: string };
   options: ScreenOption[];
   /** Несколько отметок и отдельное подтверждение. */
   multi?: boolean;
@@ -68,6 +80,85 @@ export interface ScreenQuestion {
   /** Вопрос без вариантов, только с полем ответа: это текст поля (пустое — пустая строка).
    *  `options` тогда пуст, `freeText` стоит. */
   field?: string;
+}
+
+export interface ResumeEntry {
+  /** Номер строки в снимке. Действует только вместе с его отпечатком. */
+  key: string;
+  label: string;
+  meta?: string;
+  selected?: boolean;
+}
+
+export interface ScreenResume {
+  stamp: string;
+  query: string;
+  /** Подвал говорит, что Escape чистит запрос или завершает редактирование. */
+  canClear: boolean;
+  entries: ResumeEntry[];
+  summary?: string;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+}
+
+export const RESUME_QUERY_LIMIT = 256;
+
+export function isResumeQuery(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= RESUME_QUERY_LIMIT &&
+    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+export type ResumeOperation =
+  | { op: 'select'; option: string }
+  | { op: 'search'; query: string }
+  | { op: 'move'; direction: 'up' | 'down' }
+  | { op: 'cancel' };
+
+export type ResumeAction = { kind: 'resume'; stamp: string } & ResumeOperation;
+
+export const NATIVE_COMMANDS = ['model', 'permissions', 'new', 'fork', 'status', 'usage', 'context', 'tasks', 'rewind', 'mcp'] as const;
+export type NativeCommand = typeof NATIVE_COMMANDS[number];
+
+export interface NativeEntry {
+  key: string;
+  label: string;
+  hint?: string;
+  selected?: boolean;
+}
+
+export interface NativeControl {
+  id: string;
+  label: string;
+  dangerous?: boolean;
+}
+
+/** Только публичная часть измеренного меню. Клавиши остаются на агенте. */
+export interface ScreenNative {
+  stamp: string;
+  id: string;
+  /** /btw takes a question in the ordinary composer and can then display a native panel. */
+  command: NativeCommand | 'btw';
+  title: string;
+  body?: string;
+  entries: NativeEntry[];
+  controls: NativeControl[];
+  input?: { label: string; value: string; placeholder?: string };
+  canMove?: boolean;
+  /** Вывод команды, который не удерживает терминальный диалог. */
+  report?: boolean;
+}
+
+export type NativeAction = { kind: 'native'; stamp: string } & (
+  | { op: 'select'; option: string }
+  | { op: 'move'; direction: 'up' | 'down' }
+  | { op: 'control'; control: string }
+  | { op: 'input'; text: string }
+);
+
+export const NATIVE_INPUT_LIMIT = 2048;
+export function isNativeInput(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= NATIVE_INPUT_LIMIT &&
+    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
 }
 
 /** Фоновый агент из списка, который рисует сам агент. Заполнено только нарисованное. */
@@ -121,6 +212,10 @@ export interface ScreenState {
   queued?: number;
   /** Сами сообщения очереди, от раннего к позднему, — когда агент рисует их тексты. */
   queue?: QueuedMessage[];
+  /** SHA-256 точного текста и порядка очереди, связанный с сессией, панелью, агентом
+   *  и доступными действиями. При обрезанном/неполном тексте отсутствует. Клиент
+   *  возвращает его в unqueue/send-now без пересчёта. */
+  queueStamp?: string;
   /** Агент на этом экране называет клавишу возврата из очереди, и строка ввода пуста:
    *  `last` — клавиша вернёт в строку ввода последнее сообщение (Codex), `all` — все разом,
    *  одним текстом (Claude). Нет поля — вернуть сообщение из очереди сейчас нельзя. */
@@ -130,11 +225,26 @@ export interface ScreenState {
   queueSend?: boolean;
   /** id известного меню из профиля — для `menu`. */
   menu?: string;
+  /** Карточка выбора беседы, если меню /resume распознано. */
+  resume?: ScreenResume;
+  native?: ScreenNative;
   /** Модель, как её называет экран (Codex пишет её в подвале; Claude — нет). */
   model?: string;
   /** Только для `unknown`: какое правило распознавания не сошлось — короткая английская
    *  фраза для диагностики. Текста с экрана в ней нет. */
   why?: string;
+}
+
+/** Независимое наблюдение за жизненным циклом агента. Оно меняет только индикатор:
+ *  вопросы, разрешения и все клавиши по-прежнему определяются `screen`. */
+export interface AgentActivity {
+  kind: 'idle' | 'working' | 'error';
+  source: 'codex-transcript' | 'claude-hook' | 'codex-app-server';
+  /** Время события и время его первого наблюдения, Unix milliseconds. */
+  at: number;
+  observedAt: number;
+  turn?: string;
+  message?: string;
 }
 
 export interface LiveState {
@@ -145,11 +255,16 @@ export interface LiveState {
   tested: boolean;
   model?: string;
   screen: ScreenState;
+  activity?: AgentActivity;
   modes: { id: string; label: string }[];
   models: { id: string; label: string }[];
+  nativeCommands?: NativeCommand[];
 }
 
 export type ChatAction =
+  | ResumeAction
+  | NativeAction
+  | { kind: 'command'; command: NativeCommand; key: string }
   /** `over` — отправить поверх текста, который уже набран в строке агента. `key` — ключ
    *  идемпотентности (до 128 знаков): повтор запроса с тем же ключом и текстом в течение
    *  двух минут клавиш не шлёт и получает прежний успешный ответ. Агент, который ключа не
@@ -174,11 +289,13 @@ export type ChatAction =
   /** Вернуть сообщение из очереди агента: клавиша возврата агента (`ScreenState.queueEdit`
    *  говорит, что она вернёт), проверка, что текст встал в строку ввода, затем строка
    *  стирается. Ответ несёт текст в `taken`. `queued` — сколько сообщений в очереди видел
-   *  клиент: на экране другое число — отказ `stale`, клавиш нет. */
-  | { kind: 'unqueue'; queued?: number }
+   *  клиент: на экране другое число — отказ `stale`, клавиш нет. `stamp` — отпечаток
+   *  наблюдаемой очереди: отсутствует или изменился — тоже `stale` до клавиш. */
+  | { kind: 'unqueue'; queued?: number; stamp?: string }
   /** Отправить очередь агента сейчас, не дожидаясь конца хода: клавиша самого агента
-   *  (`ScreenState.queueSend`). `queued` — сколько сообщений в очереди видел клиент. */
-  | { kind: 'send-now'; queued?: number }
+   *  (`ScreenState.queueSend`). `stamp` обязателен для исполнения, как у unqueue;
+   *  `queued` — дополнительная проверка числа сообщений. */
+  | { kind: 'send-now'; queued?: number; stamp?: string }
   /** Сессию смотрят в чате: погасить флаг звонка её окна в tmux (в терминале его гасит само
    *  подключение клиента). Клавиш в панель не шлёт. */
   | { kind: 'seen' };
@@ -192,7 +309,7 @@ export interface ChatFailure {
 export type LiveResult = LiveState | ChatFailure;
 
 /** `steered` — запрос работающему агенту ушёл сразу в идущий ход, мимо очереди. */
-export type ActResult = { ok: true; screen: ScreenState; taken?: string; steered?: boolean } | ChatFailure;
+export type ActResult = { ok: true; screen: ScreenState; taken?: string; steered?: boolean; historyChanged?: boolean } | ChatFailure;
 
 export interface ChatCommand {
   /** Имя без ведущего «/». */
@@ -207,6 +324,9 @@ export type CommandsResult =
   | ChatFailure;
 
 export interface ToolDetail {
+  assets?: RichAsset[];
+  sources?: RichSource[];
+  activity?: RichActivity[];
   input?: string;
   output?: string;
   diff?: { path: string; lines: { t: '+' | '-' | ' '; s: string }[] }[];

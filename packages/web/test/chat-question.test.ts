@@ -151,7 +151,7 @@ describe('ответ из записи вопроса в переписке', ()
     kind: 'question',
     question: {
       stamp: 'st-1',
-      title: 'Оставить копию demo или удалить?',
+      title: ASKED.questions![0]!.text,
       options: [
         { key: '1', label: 'Оставить', selected: true },
         { key: '2', label: 'Удалить рабочую копию' },
@@ -201,12 +201,88 @@ describe('ответ из записи вопроса в переписке', ()
     document.body.replaceChildren(host);
     host.replaceChildren();
     const none: unknown[] = [];
-    const other = mountChat(host, 'work', withLive({ kind: 'idle', input: '' }, none, () => ({ ok: true, screen: IDLE })));
+    const other = mountChat(host, 'work', withLive({ ...OPENED, question: { ...OPENED.question, title: 'Другой вопрос?' } }, none, () => ({ ok: true, screen: IDLE })));
     await flush();
     option(0).click();
     await flush();
     expect(none).toEqual([]);
     other.teardown();
+  });
+
+  it('после закрытия формы обновляет карточку и отправляет выбранный ответ отдельным сообщением, сохраняя черновик', async () => {
+    let screen = liveOf(OPENED);
+    const acts: { kind: string; text?: string }[] = [];
+    answer = () => page([structuredClone(ASKED), { ...SHELL, kind: 'agent', text: 'Работа продолжается.' }]);
+    const tr = { ...withLive(OPENED, acts, () => ({ ok: true, screen: { kind: 'working' }, steered: true })),
+      live: async () => screen } as Transport;
+    const chat = mountChat(host, 'work', tr);
+    await flush();
+    chat.composer!.setText('Мой черновик');
+    screen = liveOf({ kind: 'working', input: '' });
+    await chat.live.refresh();
+    expect(blocks()[0]!.textContent).toContain(t('chat.question.message'));
+    option(1).click();
+    await flush();
+    expect(acts).toHaveLength(1);
+    expect(acts[0]).toMatchObject({ kind: 'prompt' });
+    expect(acts[0]!.text).toContain(ASKED.questions![0]!.text);
+    expect(acts[0]!.text).toContain('Удалить рабочую копию');
+    expect(chat.composer!.text()).toBe('Мой черновик');
+    expect(blocks()[0]!.textContent).toContain(t('chat.question.sentMessage'));
+    expect(option(1).classList.contains('is-chosen')).toBe(true);
+    chat.teardown();
+  });
+
+  it('при исчезновении формы между опросами сначала показывает новый способ отправки', async () => {
+    let screen = liveOf(OPENED);
+    answer = () => page([structuredClone(ASKED)]);
+    const acts: unknown[] = [];
+    const tr = { ...withLive(OPENED, acts, () => ({ ok: true, screen: IDLE })), live: async () => screen } as Transport;
+    const chat = mountChat(host, 'work', tr);
+    await flush();
+    screen = liveOf({ kind: 'idle' });
+    option(0).click();
+    await flush();
+    expect(acts).toEqual([]);
+    expect(blocks()[0]!.textContent).toContain(t('chat.question.message'));
+    chat.teardown();
+  });
+
+  it('ответ из терминала приходит позже отдельной страницей и закрывает только свою карточку', async () => {
+    const free: FeedEntry = { ...ASKED, callId: 'target-call', questions: [{ text: 'Имя?' }] };
+    const seen: FeedEntry = { ...free, id: 'q2', callId: 'other-call', questions: [{ text: 'Имя?' }] };
+    let replies = false;
+    const tr = {
+      ...withLive(IDLE, [], () => ({ ok: false, reason: 'stale' })),
+      feed: async (_: string, opts: {after?: string; usage?: boolean} = {}) => {
+        if (opts.usage) return { ok: false, reason: 'unavailable' };
+        if (!opts.after) return page([structuredClone(free), structuredClone(seen)]);
+        return { ...page([]), ...(replies ? { questionReplies: [{ file: '1', callId: 'target-call', target: 0, answer: ['demo'] }] } : {}) };
+      },
+    } as Transport;
+    const chat = mountChat(host, 'work', tr);
+    await flush();
+    const draft = blocks()[1]!.querySelector<HTMLInputElement>('input')!;
+    draft.value = 'неотправленный текст';
+    replies = true;
+    chat.feed.refresh();
+    await flush();
+    expect(blocks()[0]!.querySelector('.th-q__answer')?.textContent).toContain('demo');
+    expect(blocks()[0]!.querySelector('input')).toBeNull();
+    expect(blocks()[1]!.querySelector('input')).toBe(draft);
+    expect(draft.value).toBe('неотправленный текст');
+    chat.teardown();
+  });
+
+  it('после перезагрузки узнаёт отправленное сообщение по цитате вопроса', async () => {
+    const q = structuredClone(ASKED);
+    answer = () => page([q, { ...SHELL, kind: 'human', text: '> ' + q.questions![0]!.text + '\n\nОставить' }]);
+    const chat = mountChat(host, 'work', withLive({ kind: 'idle' }, [], () => ({ ok: true, screen: IDLE })));
+    await flush();
+    expect(option(0).classList.contains('is-chosen')).toBe(true);
+    expect(blocks()[0]!.textContent).toContain(t('chat.question.sentMessage'));
+    expect(blocks()[0]!.querySelector('[role=button]')).toBeNull();
+    chat.teardown();
   });
 
   it('вопрос с ответом — варианты не кнопки', async () => {

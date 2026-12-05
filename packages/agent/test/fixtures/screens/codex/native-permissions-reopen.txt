@@ -1,0 +1,40 @@
+
+  >_ [1mOpenAI Codex[0;2m (v0.172.0)[0m
+     [2m/tmp/codex-native/project[0m
+
+  [1mTip:[0m Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost.
+
+[2m• [0mModel changed to gpt-6.2-astra medium for this session only
+
+[2m• [0mModel changed to gpt-6.2-astra max for this session only
+
+[2m• [0mModel changed to gpt-6.2-sol low
+
+[2m• [0mPermission selection requested: Ask for approval
+
+
+  [1mUpdate Model Permissions[0m
+
+
+[1;7m› 1. Ask for approval (current)  [0;7mRead and edit workspace files and run commands, with approval required for internet[1m
+                                 [0;7maccess or edits outside the workspace[1m
+[0m  2. Approve for me              [2mOnly ask for actions detected as potentially unsafe[0m
+  3. Full Access                 [2mUse with caution: Codex can edit files outside this workspace and access the internet[0m
+                                 [2mwithout approval[0m
+  4. Read Only                   [2mRead workspace files, with approval required for edits or internet access[0m
+
+  [1menter[0;2m select · [0;1mesc[0;2m back
+
+
+
+
+
+
+
+
+
+
+
+
+
+

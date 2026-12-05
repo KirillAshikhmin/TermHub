@@ -20,8 +20,12 @@
 // — не файл, а строки общей базы: её страницу собирает `readOpencodeFeed`, цепочки у неё нет.
 
 import fsp from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import type { AssetChunkResult } from '@termhub/protocol/rich';
+import type { ResumeDescriptor } from '@termhub/protocol/workbench';
+import { validResume } from './workbench-request.js';
 
 import {
   codexMeta,
@@ -32,11 +36,12 @@ import {
   type TranscriptResult,
 } from './agent-transcript.js';
 import { readOpencodeFeed } from './opencode-feed.js';
-import { findSessionId, isExistingSessionName, SESSION_ID_FORMAT } from './tmux-session.js';
-import { runTmux, isNoServerError } from './tmux-run.js';
+import { findSessionId, isExistingSessionName, isSessionEndedError, SESSION_ID_FORMAT } from './tmux-session.js';
+import { runTmux } from './tmux-run.js';
 import {
   limitOf,
   readDetail,
+  readAsset,
   readFeed,
   weigh,
   RESPONSE_LIMIT,
@@ -53,7 +58,7 @@ import { readReviewsUsage, readUsage, type UsageResult } from './transcript-usag
 
 /** Ответ ленты: страница `readFeed` плюс `complete` и `live` — как их отдал определитель,
  *  без пересчёта. Отказ — те же причины, что у определителя, плюс `cursor-stale`. */
-export type FeedResult = (FeedPage & { complete: boolean; live: boolean }) | FeedFailure;
+export type FeedResult = (FeedPage & { complete: boolean; live: boolean; transcript?: string }) | FeedFailure;
 
 /** Источники — единственный шов: живой tmux, живой определитель и обход каталога сессий
  *  подменяются здесь и только здесь. Файлы беседы читаются настоящей файловой системой. */
@@ -62,7 +67,8 @@ export interface SessionFeedSources {
   home: string;
   /** Сокет tmux рабочих сессий (в проде — config.TMUX_SOCKET). */
   socketName?: string;
-  /** Активная панель сессии; сессии нет — undefined, сбой обхода — исключение. */
+  /** Активная панель сессии; отсутствие сессии — структурный отказ tmux,
+   *  пустой/неполный адрес панели — undefined. */
   activePane(session: string): Promise<string | undefined>;
   /** Определитель первого этапа: какой агент в панели и где файл его беседы. */
   resolve(pane: string): Promise<TranscriptResult>;
@@ -85,6 +91,16 @@ const TMUX_TIMEOUT_MS = 3000;
 /** Глубина цепочки файлов Codex (§7): ограничение против цикла в чужих данных. */
 const MAX_CHAIN = 10;
 
+/** Сохраняем беседу только живой однозначно определённой панели, без угадывания по пути. */
+export async function sessionResume(session: string, sources?: Partial<SessionFeedSources>): Promise<ResumeDescriptor | undefined> {
+  try {
+    const located = await locate(session, withDefaults(sources));
+    if (!located.ok || !located.found.live) return undefined;
+    const resume = located.found.resume;
+    return validResume(resume) && resume.provider === located.found.agent ? { ...resume } : undefined;
+  } catch { return undefined; }
+}
+
 /** Страница ленты по имени сессии. Не бросает: любой сбой возвращается причиной отказа. */
 export async function sessionFeed(
   session: string,
@@ -96,12 +112,15 @@ export async function sessionFeed(
   if (!located.ok) return located;
   const { pane, found, file } = located;
   try {
+    // Курсор может принадлежать файлу-родителю. Здесь отмечаем именно текущую беседу.
+    const transcript = createHash('sha256').update(JSON.stringify([found.agent, file, found.session])).digest('hex');
     if (found.agent === 'opencode') {
       if (!found.session) return fail('no-transcript', `resolver named no opencode session for pane ${pane}`);
       const page = await readOpencodeFeed(file, found.session, opts);
-      return page.ok ? { ...page, complete: found.complete, live: found.live } : page;
+      return page.ok ? { ...page, complete: found.complete, live: found.live, transcript } : page;
     }
-    return await pageOf(file, found.agent, opts, src, found.complete, found.live);
+    const page = await pageOf(file, found.agent, opts, src, found.complete, found.live);
+    return page.ok ? { ...page, transcript } : page;
   } catch (err) {
     return fail('lookup-failed', `cannot read the feed of pane ${pane}: ${describe(err)}`);
   }
@@ -163,6 +182,25 @@ export async function sessionDetail(
   }
 }
 
+/** Вложение привязано к текущей беседе и проверенной цепочке её родителей. */
+export async function sessionAsset(session: string, cursor: string, index: number, offset = 0, sources?: Partial<SessionFeedSources>): Promise<AssetChunkResult> {
+  const src = withDefaults(sources);
+  const located = await locate(session, src);
+  if (!located.ok) return located;
+  const { found, file } = located;
+  if (found.agent === 'opencode') return fail('unknown-format', 'embedded assets are not available for opencode sessions');
+  try {
+    const first = await readAsset(file, found.agent, cursor, index, offset);
+    if (first.ok || first.reason !== 'cursor-stale') return first;
+    const chain = await chainOf(file, found.agent, src)();
+    for (const link of chain.links.slice(1)) {
+      const retry = await readAsset(link.file, found.agent, cursor, index, offset);
+      if (retry.ok || retry.reason !== 'cursor-stale') return retry;
+    }
+    return first;
+  } catch { return fail('lookup-failed', 'embedded asset is unavailable'); }
+}
+
 type Located =
   | { ok: true; pane: string; found: Extract<TranscriptResult, { ok: true }>; file: string }
   | FeedFailure;
@@ -176,6 +214,7 @@ async function locate(session: string, src: SessionFeedSources): Promise<Located
   try {
     pane = await src.activePane(session);
   } catch (err) {
+    if (isSessionEndedError(err)) return fail('session-ended', `session ${session} has ended`);
     return fail('lookup-failed', `cannot ask tmux for the active pane of ${session}: ${describe(err)}`);
   }
   if (!pane) return fail('lookup-failed', `session ${session} has no active pane`);
@@ -220,6 +259,7 @@ async function pageOf(
   }
   if (!page.ok) return page;
   const entries = page.entries;
+  const replies = page.questionReplies ?? [];
   let head = page.head;
   let bof = page.bof;
   let skipped = page.skipped;
@@ -228,7 +268,7 @@ async function pageOf(
   // записи пишутся только в текущий файл, а `after` о прошлом и не спрашивает.
   if (!forwardOnly(opts)) {
     const limit = limitOf(opts.limit);
-    let bytes = heft(entries);
+    let bytes = heft(entries) + Buffer.byteLength(JSON.stringify(replies));
     while (bof && entries.length < limit && bytes < RESPONSE_LIMIT) {
       const chain = await links();
       const parent = chain.links[index + 1];
@@ -240,7 +280,7 @@ async function pageOf(
       // Потолок ответа один на всю страницу, а не на каждый её файл. Родителя, не
       // влезшего в остаток бюджета, не режем по записям — курсор стоит на границе строки,
       // и обрезанному куску не из чего выдать `head`; он приедет следующей страницей.
-      const weight = heft(more.entries);
+      const weight = heft(more.entries) + Buffer.byteLength(JSON.stringify(more.questionReplies ?? []));
       if (bytes + weight > RESPONSE_LIMIT) break;
       // Веху ставим, только если за ней поехали записи родителя: склейка, за которой
       // ничего нет, обещает читателю продолжение, которого в этой странице не будет.
@@ -251,6 +291,7 @@ async function pageOf(
         entries.unshift(seam(chain.links[index].thread, entries[0], more.entries[more.entries.length - 1]));
         entries.unshift(...more.entries);
       }
+      replies.push(...(more.questionReplies ?? []));
       head = more.head;
       bof = more.bof;
       skipped += more.skipped;
@@ -276,6 +317,7 @@ async function pageOf(
     agent,
     entries,
     head,
+    ...(replies.length ? { questionReplies: replies } : {}),
     tail: page.tail,
     bof,
     eof: page.eof,
@@ -310,19 +352,12 @@ function describe(err: unknown): string {
 /** Имя сначала разрешается в ID: tmux трактует даже `=$0:` как ID,
  *  а не как буквальное имя, и иначе можно прочитать беседу соседней сессии. */
 async function activePaneOf(session: string, socketName?: string): Promise<string | undefined> {
-  let out: string;
-  try {
-    const rows = await runTmux(['list-sessions', '-F', SESSION_ID_FORMAT], { socketName, timeoutMs: TMUX_TIMEOUT_MS });
-    const id = findSessionId(rows, session);
-    out = await runTmux(['display-message', '-p', '-t', `${id}:`, PANE_FORMAT], {
-      socketName,
-      timeoutMs: TMUX_TIMEOUT_MS,
-    });
-  } catch (err) {
-    // Сервера нет — нет и сессии; остальные сбои уходят наверх и станут lookup-failed.
-    if (isNoServerError(err)) return undefined;
-    throw err;
-  }
+  const rows = await runTmux(['list-sessions', '-F', SESSION_ID_FORMAT], { socketName, timeoutMs: TMUX_TIMEOUT_MS });
+  const id = findSessionId(rows, session);
+  const out = await runTmux(['display-message', '-p', '-t', `${id}:`, PANE_FORMAT], {
+    socketName,
+    timeoutMs: TMUX_TIMEOUT_MS,
+  });
   const pane = out.trim();
   return PANE_RE.test(pane) ? pane : undefined;
 }

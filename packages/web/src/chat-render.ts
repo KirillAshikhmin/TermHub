@@ -1,5 +1,5 @@
 // Оформление сообщений чата поверх markdown.ts: кликабельные пути и кнопка копирования
-// у блоков кода. Сам markdown.ts не трогаем — он общий с просмотром файлов; здесь
+// у блоков кода. markdown.ts общий с просмотром файлов; здесь
 // пост-обработка готового DOM (узлы, не innerHTML).
 
 import { t } from './i18n';
@@ -8,6 +8,9 @@ import { filesHash, sfilesHash } from './routes';
 import { resolveSessionPath } from './session-path';
 import { detectPaths, filePathParts, parentRel } from './termlinks';
 import type { Transport } from './transport';
+import { renderVisualizationMarkers, type VisualizationRef } from './visualization-marker';
+import { renderRichMarkdown, type RichReference } from './rich-markdown';
+import { enhanceRichContent } from './rich-renderers';
 
 /** Куда ведёт путь из текста. null — не открываем (вне корней, нет права `files`). */
 export interface PathLinker {
@@ -17,7 +20,7 @@ export interface PathLinker {
 /** Пунктуация, прилипшая к пути в прозе («см. /a/b.ts.»): к пути не относится. */
 const TAIL = /[.,;:)\]]+$/;
 /** Куда не заходим: готовые ссылки, блоки кода, кнопки. Инлайн-код — заходим. */
-const SKIP = 'a, pre, button';
+const SKIP = 'a, pre, button, .th-visualization, .th-rich-references, .th-math, .th-mermaid';
 
 /** Линкует пути в текстовых узлах `root`. Повторный проход безопасен: пути внутри уже
  *  поставленной ссылки пропускаются. */
@@ -90,10 +93,14 @@ export function copyButtonFor(pre: HTMLElement): HTMLButtonElement {
 /** Markdown сообщения агента для чата: оформление, кнопки копирования у кода, пути
  *  ссылками. Сбой разметки показывает текст как есть — одно битое сообщение не должно
  *  ронять остальные. */
-export function renderChatMarkdown(text: string, linker: PathLinker | null): DocumentFragment {
+export function renderChatMarkdown(
+  text: string, linker: PathLinker | null, visualization?: (ref: VisualizationRef) => HTMLElement,
+  reference?: (ref: RichReference) => HTMLElement,
+): DocumentFragment {
   let frag: DocumentFragment;
   try {
-    frag = renderMarkdown(text, { localLinks: true });
+    const markdown = (value: string) => renderRichMarkdown(value, (body) => renderMarkdown(body, { localLinks: true }), reference);
+    frag = visualization ? renderVisualizationMarkers(text, markdown, visualization) : markdown(text);
   } catch {
     frag = document.createDocumentFragment();
     const p = document.createElement('p');
@@ -102,6 +109,7 @@ export function renderChatMarkdown(text: string, linker: PathLinker | null): Doc
   }
   for (const pre of frag.querySelectorAll<HTMLElement>('pre.th-md__pre')) pre.append(copyButtonFor(pre));
   if (linker) linkifyPaths(frag, linker);
+  enhanceRichContent(frag);
   return frag;
 }
 

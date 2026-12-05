@@ -117,7 +117,11 @@ describe('описание действия', () => {
     // У раскрываемого действия строка лежит в его заголовке.
     const row = described!.querySelector('.th-tool__head')!;
     expect([...row.children].map((n) => n.className)).toEqual(['th-feed__tooldesc', 'th-feed__toolline']);
-    expect([...row.children[1]!.children].map((n) => n.className)).toEqual(['th-feed__toolname', 'th-feed__tooltext']);
+    const line = row.children[1]!.children;
+    expect(line).toHaveLength(2);
+    expect(line[0]!.classList.contains('th-feed__toolname')).toBe(true);
+    // Ленивая подсветка Bash может уже добавить hljs/th-sh; порядок и роли те же.
+    expect(line[1]!.classList.contains('th-feed__tooltext')).toBe(true);
     expect(described!.querySelector('.th-feed__tooldesc')!.textContent).toBe('Сложить правки в индекс');
     expect(described!.querySelector('.th-feed__toolname')!.textContent).toBe('Bash');
     expect(described!.querySelector('.th-feed__tooltext')!.textContent).toBe('git add -A');
@@ -429,7 +433,8 @@ describe('три кнопки шапки переписки', () => {
     entries = [HUMAN];
     const feed = mountFeed(host, 'work', transport());
     await flush();
-    expect(q('.th-feed__head .th-iconbtn')).toBeNull();
+    expect(q('.th-feed__head .th-iconbtn:not([data-save-offline])')).toBeNull();
+    expect(q('[data-save-offline]')).not.toBeNull();
     expect(q('.th-feed__toggle')).not.toBeNull();
     expect(q('.th-feed__show-actions')).not.toBeNull();
     expect(feed.searchSlot.hidden).toBe(false);

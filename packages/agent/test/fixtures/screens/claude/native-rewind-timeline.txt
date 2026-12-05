@@ -1,0 +1,42 @@
+     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   ⛁ Messages: 301 (<0.1%)
+     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝   ⛶ Free space: 952.3k (95%)
+                                               ⛝ Autocompact buffer: 33k (3%)
+
+     Auto-compact window:  1m tokens
+
+     13 skills
+     /context all to expand
+
+! sleep 45
+  ⎿  Command was manually backgrounded by user with ID: b06hzh4v1. Output is being written to: /tmp/claude-
+     user/-tmp-native-probe-project/00000000-0000-4000-8000-000000000000/tasks/b06hzh4v1.o
+     utput.
+
+⏺ Background command "sleep 45" completed (exit code 0)
+  ⎿  Not logged in · Please run /login
+
+! sleep 180
+  ⎿  Command was manually backgrounded by user with ID: b31vpsp26. Output is being written to: /tmp/claude-user/-
+     tmp-native-probe-project/00000000-0000-4000-8000-000000000000/tasks/b31vpsp26.output.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore the code and/or conversation to the point before…
+
+    /model
+    No code changes
+
+    /permissions
+    No code changes
+
+    ! sleep 45
+    No code changes
+
+    ! sleep 180
+    No code changes
+
+  ❯ (current)
+
+
+
+  Enter to continue · Esc to cancel

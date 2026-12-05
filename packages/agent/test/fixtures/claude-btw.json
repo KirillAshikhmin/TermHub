@@ -1,0 +1,67 @@
+{
+  "source": "Claude Code 2.1.337, isolated tmux capture-pane -p -e, local test response. Panel below conversation at 110x32 / 46x23.",
+  "panels": {
+    "loading": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[1m/btw \u001b[0m\u001b[38;5;246mExample question?\u001b[39m",
+      "",
+      "    \u001b[38;5;231m✽\u001b[39m Answering…",
+      "",
+      "  \u001b[38;5;246mEsc to close\u001b[39m"
+    ],
+    "ready": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[1m/btw \u001b[0m\u001b[38;5;246mExample question?\u001b[39m",
+      "",
+      "    Probe answer from the side panel.",
+      "",
+      "  \u001b[38;5;246mc to copy · f to fork · Esc to close\u001b[39m"
+    ],
+    "narrow": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[38;5;246m/btw Example question?\u001b[39m",
+      "  \u001b[1m/btw \u001b[0m\u001b[38;5;246mAnother question, long answer?\u001b[39m",
+      "",
+      "    Paragraph 1. More text for scrolling.",
+      "",
+      "    Paragraph 2. More text for scrolling.",
+      "",
+      "    Paragraph 3. More text for scrolling.",
+      "",
+      "    Paragraph 4. More text for scrolling.",
+      "                                             \u001b[38;5;246m↓",
+      "",
+      "\u001b[39m  \u001b[38;5;246m↑/↓ to scroll · ⇧←/→ to browse · c to copy\u001b[39m",
+      "  \u001b[38;5;246m· f to fork · x to clear history · Esc to\u001b[39m",
+      "  \u001b[38;5;246mclose\u001b[39m"
+    ],
+    "scrolled": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[38;5;246m/btw Example question?\u001b[39m",
+      "  \u001b[1m/btw \u001b[0m\u001b[38;5;246mAnother question, long answer?\u001b[39m",
+      "",
+      "                                             \u001b[38;5;246m↑",
+      "\u001b[39m    Paragraph 3. More text for scrolling.",
+      "",
+      "    Paragraph 4. More text for scrolling.",
+      "",
+      "    Paragraph 5. More text for scrolling.",
+      "",
+      "    Paragraph 6. More text for scrolling.    \u001b[38;5;246m↓",
+      "",
+      "\u001b[39m  \u001b[38;5;246m↑/↓ to scroll · ⇧←/→ to browse · c to copy\u001b[39m",
+      "  \u001b[38;5;246m· f to fork · x to clear history · Esc to\u001b[39m",
+      "  \u001b[38;5;246mclose\u001b[39m"
+    ],
+    "earlier": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[1m/btw Example question?\u001b[0m",
+      "  \u001b[38;5;246m/btw Another question, long answer?\u001b[39m",
+      "",
+      "    Probe answer from the side panel.",
+      "",
+      "  \u001b[38;5;246m⇧←/→ to browse · c to copy · x to clear \u001b[39m",
+      "  \u001b[38;5;246mhistory · Esc to close\u001b[39m"
+    ]
+  }
+}

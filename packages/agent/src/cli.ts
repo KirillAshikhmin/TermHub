@@ -1,3 +1,7 @@
+import { WorkbenchService } from './workbench.js';
+import { ProjectReviewService } from './project-review.js';
+import { sessionResume } from './session-feed.js';
+import { prepareClaudeHooks } from './agent-hooks.js';
 // Роутер команд агента. Реализованы `setup`, `start`, `share`, `pair`, `connect`,
 // `devices`, `revoke`, `service`.
 
@@ -6,7 +10,7 @@ import { initCrypto } from '@termhub/protocol';
 import { runSetup } from './setup.js';
 import { readRelayDial, describeDial } from './relay-dial.js';
 import { runLocalCert } from './local-cert.js';
-import { loadConfig, loadIdentity, loadAuthorized, readTerminalMode, TMUX_SOCKET } from './config.js';
+import { loadConfig, loadIdentity, loadAuthorized, readTerminalMode, TMUX_SOCKET, configDir } from './config.js';
 import { SessionService } from './sessions.js';
 import { FileService } from './files.js';
 import { VcsService } from './vcs.js';
@@ -36,7 +40,13 @@ async function runStart(): Promise<number> {
   const config = loadConfig();
   // Способ подключения терминала один на оба пути: LAN и relay ведут в один attachTerminal.
   const terminalMode = readTerminalMode(config);
-  const sessions = new SessionService({ roots: config.sessionRoots, socketName: TMUX_SOCKET });
+  const sessions = new SessionService({ roots: config.sessionRoots, socketName: TMUX_SOCKET,
+    prepareClaude: (session, cwd) => prepareClaudeHooks({ session, cwd, socketName: TMUX_SOCKET, dataDir: configDir() }),
+  });
+  const workbench = new WorkbenchService({ dataDir: configDir(), roots: config.sessionRoots, sessions,
+    locateResume: (session) => sessionResume(session, { socketName: TMUX_SOCKET }),
+    reviews: new ProjectReviewService({ dataDir: configDir(), roots: config.sessionRoots }),
+  });
   const files = new FileService({ roots: config.sessionRoots });
   const vcs = new VcsService({ roots: config.sessionRoots });
   const push = new PushService(config);
@@ -65,6 +75,7 @@ async function runStart(): Promise<number> {
         identity,
         authorized: () => loadAuthorized(),
         sessions,
+        workbench: (raw) => workbench.handle(raw),
         caffeinate,
         push,
         files,
@@ -92,6 +103,7 @@ async function runStart(): Promise<number> {
   const server = new AgentServer({
     config,
     sessions,
+    workbench: (raw) => workbench.handle(raw),
     files,
     vcs,
     push,
@@ -133,6 +145,7 @@ async function runStart(): Promise<number> {
 
   const shutdown = (): void => {
     sessions.stopPolling();
+    workbench.stop();
     caffeinate.set(false); // отпускаем удержание сна при остановке агента
     lidAwake.release(); // и возвращаем сон по закрытой крышке
     void Promise.allSettled(links.map((l) => l.stop())).finally(() => {

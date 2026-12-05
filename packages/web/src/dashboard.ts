@@ -1,3 +1,4 @@
+import { mountAutosavePanel } from './autosave-panel';
 // Дашборд: экран входа, сетка карточек сессий, поллинг, реакция на звонки,
 // модалка создания сессии. renderSessionCard — чистая функция (тестируется).
 
@@ -17,7 +18,8 @@ import { previewOf, refreshPreviews } from './session-preview';
 import { AGENT_MARK, clearGroupHeaders, groupSessions, syncGroupHeaders, syncSessionHead } from './session-view';
 import { sessionAgent, sessionByOutput, sessionTitleText, sessionWorking } from './session-status';
 import { bellUnseen, observeBells, unseenBellCount } from './bell-seen';
-import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder } from './session-sort';
+import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder, writeSortMode } from './session-sort';
+import { clearRestoredOrder, readRestoredOrder } from './workbench-layout';
 import { updateAppBadge } from './app-badge';
 import { iconButton, openModal, renderHeader, renderTabs, sortSelect, spinner, svgIcon, toast } from './ui';
 
@@ -381,15 +383,20 @@ export function mountDashboard(
   const header = renderHeader(true, transport, opts.onPickAgent);
   root.append(header.el, renderTabs('sessions', transport));
 
+  const recovery = document.createElement('section');
+  const autosave = mountAutosavePanel(recovery, transport, 'dashboard');
+  root.append(recovery);
   const main = document.createElement('main');
   main.className = 'th-dashboard';
   // Порядок общий с панелью быстрого переключения и полосой вкладок (session-sort).
   let sortMode = readSortMode();
+  const currentSort = (): typeof sortMode => readRestoredOrder(transport) ? 'manual' : sortMode;
   let lastSessions: SessionInfo[] = [];
   const toolbar = document.createElement('div');
   toolbar.className = 'th-spanel__toolbar';
   toolbar.append(
-    sortSelect(sortMode, (mode) => {
+    sortSelect(currentSort(), (mode) => {
+      clearRestoredOrder(transport);
       sortMode = mode;
       // Полная пересборка: пункты «выше/ниже» есть только в ручном режиме, а карточки
       // переиспользуются между рендерами и сами по себе меню не поменяют.
@@ -405,12 +412,17 @@ export function mountDashboard(
 
   /** Список в текущем порядке. 🔔-режим смотрит на непрочитанные звонки, ручной —
    *  на сохранённый порядок (перечитываем каждый раз: его меняют кнопками меню). */
-  const ordered = (sessions: SessionInfo[]): SessionInfo[] =>
-    groupSessions(sortSessions(sessions, sortMode, bellUnseen, readManualOrder()));
+  const ordered = (sessions: SessionInfo[]): SessionInfo[] => {
+    const restored = readRestoredOrder(transport);
+    const sorted = sortSessions(sessions, currentSort(), bellUnseen, restored ?? readManualOrder());
+    return restored ? sorted : groupSessions(sorted);
+  };
 
   /** Сдвиг карточки в ручном порядке на одну позицию. */
   const move = (name: string, delta: -1 | 1): void => {
-    writeManualOrder(moveInOrder(readManualOrder(), lastSessions.map((s) => s.name), name, delta));
+    const order = readRestoredOrder(transport) ?? readManualOrder();
+    clearRestoredOrder(transport); sortMode = 'manual'; writeSortMode('manual');
+    writeManualOrder(moveInOrder(order, lastSessions.map((s) => s.name), name, delta));
     render(ordered(lastSessions));
   };
 
@@ -450,14 +462,16 @@ export function mountDashboard(
       onKill: transport.clientScope ? undefined : () => void killSession(session.name),
       onRename: transport.clientScope ? undefined : () => openRenameModal(transport, session.name, () => void refresh()),
       // Двигать вручную — только в ручном режиме: в остальных порядок задан правилом.
-      onMoveUp: sortMode === 'manual' ? () => move(session.name, -1) : undefined,
-      onMoveDown: sortMode === 'manual' ? () => move(session.name, 1) : undefined,
+      onMoveUp: currentSort() === 'manual' ? () => move(session.name, -1) : undefined,
+      onMoveDown: currentSort() === 'manual' ? () => move(session.name, 1) : undefined,
     });
 
   // Щадящее обновление: не перестраиваем всю сетку каждый поллинг (это сбрасывало
   // бы фокус и закрывало открытое ⋯-меню). Карточки создаём/удаляем/обновляем
   // точечно, «занятые» пользователем (меню/фокус) не трогаем.
   const render = (sessions: SessionInfo[]): void => {
+    const sortControl = toolbar.querySelector<HTMLSelectElement>('select');
+    if (sortControl) sortControl.value = currentSort();
     lastSessions = sessions;
     // Гость (scope задан после первого list) не создаёт сессий — «+» скрыт.
     fab.hidden = transport.clientScope != null;
@@ -535,6 +549,7 @@ export function mountDashboard(
       const sessions = await transport.list();
       if (stopped) return;
       linkDownNotified = false;
+      void autosave.refresh();
       activity.observe(sessions);
       observeBells(sessions);
       // Бейдж на иконке приложения держится, пока звонок не просмотрен, — в отличие
@@ -596,6 +611,7 @@ export function mountDashboard(
 
   return () => {
     stopped = true;
+    autosave.stop();
     window.clearInterval(timer);
     document.removeEventListener('visibilitychange', tick);
     header.teardown();
@@ -706,6 +722,11 @@ export function openCreateModal(transport: Transport): void {
     form.append(head, body, foot);
 
     let preset: SessionPreset = 'zsh';
+    const events = document.createElement('input'); events.type = 'checkbox';
+    const eventsLabel = document.createElement('label'); eventsLabel.className = 'th-field';
+    eventsLabel.append(events, document.createTextNode(t('create.agentEvents'))); eventsLabel.hidden = true;
+    const choosePreset = (value: SessionPreset): void => { preset = value; eventsLabel.hidden = value !== 'claude'; };
+
     // Собирает вход из текущей формы; null — форма ещё не готова/невалидна.
     let collect: (() => CreateSessionInput | null) | null = null;
 
@@ -745,7 +766,8 @@ export function openCreateModal(transport: Transport): void {
         field(t('create.root'), rootSelect),
         field(t('create.directory'), dirSelect),
         field(t('create.name'), nameInput),
-        buildSegment((value) => (preset = value)),
+        buildSegment(choosePreset),
+        eventsLabel,
       );
       syncDirs();
       collect = () => {
@@ -802,7 +824,8 @@ export function openCreateModal(transport: Transport): void {
         field(t('create.root'), rootInput),
         field(t('create.directory'), dirInput),
         field(t('create.name'), nameInput),
-        buildSegment((value) => (preset = value)),
+        buildSegment(choosePreset),
+        eventsLabel,
       );
       collect = () => {
         const root = rootInput.value.trim();
@@ -842,7 +865,7 @@ export function openCreateModal(transport: Transport): void {
       create.disabled = true;
       create.replaceChildren(spinner());
       try {
-        const created = await transport.create(input);
+        const created = await transport.create({ ...input, ...(preset === 'claude' && events.checked ? { agentEvents: true } : {}) });
         close(termHash(created));
       } catch (err) {
         create.disabled = false;

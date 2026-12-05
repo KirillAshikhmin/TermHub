@@ -17,6 +17,8 @@
 export type FetchStrategy = 'network-first' | 'cache-first' | 'network-only' | 'passthrough';
 
 export function pickStrategy(url: URL, mode: string): FetchStrategy {
+  // CSP sandbox приходит HTTP-заголовком; подмена app-shell или сборка из кусков его теряет.
+  if (url.pathname === '/visualization.html') return 'network-only';
   if (url.pathname.startsWith('/ws/') || url.pathname.startsWith('/relay/')) return 'passthrough';
   if (url.pathname.startsWith('/api/')) return 'network-only';
   if (mode === 'navigate') return 'network-first';

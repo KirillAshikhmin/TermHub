@@ -1,0 +1,42 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with high effort · API Usage Billing
+ ▝▝   ▝▝   /tmp/native-probe/project
+
+
+❯ /model
+  ⎿  Set model to Sonnet 5.5 for this session only with high effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Permissions  Recently blocked   Allow   Ask   Deny   Auto mode  [7m Workspace [0m
+
+  Claude Code can read files in the workspace, and make edits when auto-accept edits is on.
+
+  Started in:  /tmp/native-probe/project
+
+  ❯ Add directory…
+
+  ←/→ to switch · Enter to select · Esc to close

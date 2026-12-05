@@ -174,7 +174,7 @@ describe('описание действия', () => {
 describe('события фоновых агентов', () => {
   it('запуск: веха с названием задачи', () => {
     const e = parseLine(JSON.stringify(launched('u1', 'Check the build', AT)), 'claude');
-    expect(e).toEqual({ id: 'u1', at: Date.parse(AT), kind: 'note', note: 'agent-start', text: 'Check the build' });
+    expect(e).toEqual({ id: 'u1', at: Date.parse(AT), kind: 'note', note: 'agent-start', text: 'Check the build', activity: [{ kind: 'agent', id: 'a0000000000000001', name: 'Check the build', status: 'started', model: 'claude-model' }] });
   });
 
   it('обычный результат инструмента в ленту по-прежнему не идёт', () => {
@@ -191,12 +191,12 @@ describe('события фоновых агентов', () => {
   it('завершение: название задачи и длительность в секундах', () => {
     const usage = '<usage><subagent_tokens>120000</subagent_tokens><tool_uses>42</tool_uses><duration_ms>331400</duration_ms></usage>';
     const e = parseLine(JSON.stringify(notification('u2', 'Agent "Check the build" finished', 'completed', AT, usage)), 'claude');
-    expect(e).toEqual({ id: 'u2', at: Date.parse(AT), kind: 'note', note: 'agent-done', text: 'Check the build', elapsed: 331 });
+    expect(e).toEqual({ id: 'u2', at: Date.parse(AT), kind: 'note', note: 'agent-done', text: 'Check the build', elapsed: 331, activity: [{ kind: 'agent', id: 'a0000000000000001', name: 'Check the build', status: 'completed' }] });
   });
 
   it('завершение без длительности — без поля; кавычки в названии целы', () => {
     const e = parseLine(JSON.stringify(notification('u2', 'Agent "Fix "quoted" case" finished', 'completed', AT)), 'claude');
-    expect(e).toEqual({ id: 'u2', at: Date.parse(AT), kind: 'note', note: 'agent-done', text: 'Fix "quoted" case' });
+    expect(e).toEqual({ id: 'u2', at: Date.parse(AT), kind: 'note', note: 'agent-done', text: 'Fix "quoted" case', activity: [{ kind: 'agent', id: 'a0000000000000001', name: 'Fix "quoted" case', status: 'completed' }] });
   });
 
   it('сбой и остановка названы исходом', () => {
@@ -222,12 +222,12 @@ describe('события фоновых агентов', () => {
       JSON.stringify(peer('u6', { name: 'general-purpose', body, handback: 'done', handbackReportText: report }, body, AT)),
       'claude',
     );
-    expect(e).toEqual({ id: 'u6', at: Date.parse(AT), kind: 'note', note: 'agent-message', text: report, from: 'general-purpose' });
+    expect(e).toEqual({ id: 'u6', at: Date.parse(AT), kind: 'note', note: 'agent-message', text: report, from: 'general-purpose', activity: [{ kind: 'agent-message', author: 'general-purpose', text: report }] });
   });
 
   it('сообщение без готового отчёта и имени: текст — тело, отправитель не назван', () => {
     const e = parseLine(JSON.stringify(peer('u7', { body: 'Need a decision on the port.' }, 'Need a decision on the port.', AT)), 'claude')!;
-    expect(e).toEqual({ id: 'u7', at: Date.parse(AT), kind: 'note', note: 'agent-message', text: 'Need a decision on the port.' });
+    expect(e).toEqual({ id: 'u7', at: Date.parse(AT), kind: 'note', note: 'agent-message', text: 'Need a decision on the port.', activity: [{ kind: 'agent-message', author: 'a0000000000000001', text: 'Need a decision on the port.' }] });
     expect(e.text).not.toContain('agent-message');
     expect(e.text).not.toContain('other Claude session');
   });

@@ -1,3 +1,6 @@
+import { VOICE_REQUEST_BYTES } from '@termhub/protocol/voice';
+import { createVoiceService, type VoiceHandler } from './voice-service.js';
+import { AUTOSAVE_LAYOUT_BYTES, type WorkbenchHandler } from './workbench-request.js';
 // E2E-мост агента через relay. Держит WS-подключение к relay (register/challenge/
 // prove + реконнект с backoff), принимает пейринг по коду (pair-open → openPair →
 // обмен identity → saveAuthorized) и обслуживает удалённых клиентов: plaintext-
@@ -48,6 +51,7 @@ import type { AuthorizedDevice } from './config.js';
 import { saveAuthorized, parseScope } from './config.js';
 import type { DeviceScope } from './config.js';
 import type { SessionService, SessionPreset } from './sessions.js';
+import { isSessionEndedError } from './tmux-session.js';
 
 /** Минимум для управления сном из relay-моста (структурно совместим с Caffeinate). */
 interface CaffeinateCtl {
@@ -95,10 +99,10 @@ import { sanitizeDeviceName } from './safe-text.js';
 import { runFileOp } from './files.js';
 import { runGradleAction } from './gradle-action.js';
 import { buildSessionName } from './gradle.js';
-import { sessionDetail, sessionFeed, sessionUsage, type FeedResult } from './session-feed.js';
+import { sessionAsset, sessionDetail, sessionFeed, sessionUsage, type FeedResult } from './session-feed.js';
 import { sessionCommands } from './agent-commands.js';
 import type { UsageReader } from './transcript-usage.js';
-import { feedPage, feedSession, wantsDetail, type DetailReader, type FeedReader } from './feed-request.js';
+import { feedPage, feedSession, wantsDetail, type AssetReader, type DetailReader, type FeedReader } from './feed-request.js';
 import { sessionAct, sessionLive } from './agent-live.js';
 import {
   actPage,
@@ -145,6 +149,8 @@ const WS_DRAIN_INTERVAL_MS = 50;
  *  или дорогие): отзыв устройства обязан действовать на них мгновенно. */
 const FRESH_AUTH_CHECK = new Set<FrameType>([
   FrameType.Open,
+  FrameType.Workbench,
+  FrameType.Voice,
   FrameType.Create,
   FrameType.Kill,
   FrameType.RenameSession,
@@ -237,8 +243,11 @@ export class RelayLink {
   private readonly usage: UsageReader;
   /** Чат: экран агента в сессии и действия в ней — те же вызовы, что у LAN. */
   private readonly live: LiveReader;
+  private readonly voice: VoiceHandler;
+  private readonly workbench?: WorkbenchHandler;
   private readonly act: ActRunner;
   private readonly detail: DetailReader;
+  private readonly asset: AssetReader;
   private readonly commands: CommandsReader;
   private readonly ptyPool: PtyPool;
   private readonly helloTimeoutMs: number;
@@ -296,8 +305,11 @@ export class RelayLink {
     usage?: UsageReader;
     /** Чат; по умолчанию — настоящая панель на сокете рабочих сессий. */
     live?: LiveReader;
+    voice?: VoiceHandler;
+    workbench?: WorkbenchHandler;
     act?: ActRunner;
     detail?: DetailReader;
+    asset?: AssetReader;
     commands?: CommandsReader;
     /** Приём картинок из буфера клиента; по умолчанию — каталог `~/.termhub/paste`. */
     pastes?: PasteStore;
@@ -308,12 +320,14 @@ export class RelayLink {
     this.identity = opts.identity;
     this.authorized = opts.authorized;
     this.sessions = opts.sessions;
+    this.workbench = opts.workbench;
     this.caffeinate = opts.caffeinate;
     this.push = opts.push;
     this.files = opts.files;
     this.vcs = opts.vcs;
     this.roots = opts.roots ?? [];
     this.socketName = opts.socketName;
+    this.voice = opts.voice ?? createVoiceService(this.socketName);
     this.localUrls = opts.localUrls;
     this.helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
     this.attach = opts.attach ?? attachTerminal;
@@ -327,6 +341,7 @@ export class RelayLink {
     this.act = opts.act ?? ((session, action) => sessionAct(session, action, { socketName: this.socketName }));
     this.detail =
       opts.detail ?? ((session, cursor) => sessionDetail(session, cursor, { socketName: this.socketName }));
+    this.asset = opts.asset ?? ((session, cursor, index, offset) => sessionAsset(session, cursor, index, offset, { socketName: this.socketName }));
     this.commands =
       opts.commands ?? ((session, verify) => sessionCommands(session, { socketName: this.socketName }, { verify }));
   }
@@ -410,6 +425,7 @@ export class RelayLink {
 
   /** Останавливает мост: реконнект отменяется, клиенты/пейринг закрываются. */
   async stop(): Promise<void> {
+    this.voice.close();
     this.stopped = true;
     if (this.revokeSweep) {
       clearInterval(this.revokeSweep);
@@ -939,6 +955,12 @@ export class RelayLink {
           jsonFrame(FrameType.AddressesResult, 0, { urls: s.scope ? [] : (this.localUrls?.() ?? []) }),
         );
         return;
+      case FrameType.Voice:
+        void this.doVoice(s, frame);
+        return;
+      case FrameType.Workbench:
+        void this.doWorkbench(s, frame);
+        return;
       case FrameType.Capabilities: {
         // Объявление возможностей (ADR 0018): клиент называет свои имена, отвечаем
         // своими, и дальше обе стороны работают по пересечению. Гостю отвечаем
@@ -1248,12 +1270,33 @@ export class RelayLink {
       this.sendFrameBytes(s, jsonFrame(FrameType.FeedResult, frame.channel, refused));
       return;
     }
-    this.sendFrameBytes(s, jsonFrame(FrameType.FeedResult, frame.channel, await feedPage(this.feed, req, this.usage, this.detail)));
+    this.sendFrameBytes(s, jsonFrame(FrameType.FeedResult, frame.channel, await feedPage(this.feed, req, this.usage, this.detail, this.asset)));
   }
 
   /** Экран агента в сессии через relay: то же тело, что отдаёт `GET /api/live`, с `id`
    *  запроса первым полем — по нему клиент находит свой ответ. Гостю — только его
    *  сессия (без сборочной), право write не нужно; чужой экран мост не читает вовсе. */
+  private async doWorkbench(s: ClientSession, frame: Frame): Promise<void> {
+    const req = chatRequest(frame);
+    let result;
+    if (s.scope) result = { ok: false, reason: 'forbidden', detail: 'Workbench requires owner access' };
+    else if (frame.payload.byteLength > (req.action === 'autosave-layout' ? AUTOSAVE_LAYOUT_BYTES : 65_536)) result = { ok: false, reason: 'limit', detail: 'Request too large' };
+    else {
+      try { result = this.workbench ? await this.workbench(req) : { ok: false, reason: 'unavailable', detail: 'Workbench unavailable' }; }
+      catch { result = { ok: false, reason: 'storage', detail: 'Workbench operation failed' }; }
+    }
+    this.sendFrameBytes(s, jsonFrame(FrameType.WorkbenchResult, frame.channel, { id: chatId(req), ...result }));
+  }
+
+  private async doVoice(s: ClientSession, frame: Frame): Promise<void> {
+    const req = chatRequest(frame);
+    let result;
+    if (!this.ownsSession(s, chatSession(req), false) || (s.scope && !s.scope.write)) result = { ok: false, reason: 'forbidden' };
+    else if (frame.payload.byteLength > VOICE_REQUEST_BYTES) result = { ok: false, reason: 'limit' };
+    else result = await this.voice.handle(String(s.connId), req);
+    this.sendFrameBytes(s, jsonFrame(FrameType.VoiceResult, frame.channel, { id: chatId(req), ...result }));
+  }
+
   private async doLive(s: ClientSession, frame: Frame): Promise<void> {
     const req = chatRequest(frame);
     const result = this.ownsSession(s, chatSession(req), false)
@@ -1515,6 +1558,10 @@ export class RelayLink {
         ptyPool: this.ptyPool,
       });
     } catch (err) {
+      if (isSessionEndedError(err)) {
+        this.sendFrameBytes(s, jsonFrame(FrameType.Close, channel, { session }));
+        return;
+      }
       console.error(`[relay-link] open failed for session ${session}:`, err);
       this.sendFrameBytes(s, jsonFrame(FrameType.Error, channel, {
         code: err instanceof PtyUnavailableError ? 'pty-unavailable' : 'terminal-attach-failed',
@@ -1530,7 +1577,7 @@ export class RelayLink {
   }
 
   private async doCreate(s: ClientSession, frame: Frame): Promise<void> {
-    let req: { name?: unknown; root?: unknown; dir?: unknown; preset?: unknown; autoName?: unknown; createDir?: unknown };
+    let req: { name?: unknown; root?: unknown; dir?: unknown; preset?: unknown; autoName?: unknown; createDir?: unknown; agentEvents?: unknown };
     try {
       req = frameJson(frame);
     } catch {
@@ -1545,6 +1592,7 @@ export class RelayLink {
         preset: req.preset as SessionPreset,
         autoName: req.autoName === true,
         createDir: req.createDir === true,
+        agentEvents: req.agentEvents === true,
       });
       // Подтверждаем создание (сессия уже существует) фактическим именем — с autoName оно
       // может отличаться от запрошенного (MyProject1). Клиент дожидается кадра, чтобы
@@ -1598,6 +1646,7 @@ export class RelayLink {
     const s = this.clients.get(connId);
     if (!s) return;
     this.clients.delete(connId);
+    this.voice.cancelOwner(String(connId));
     s.state = 'closed';
     if (s.helloTimer) {
       clearTimeout(s.helloTimer);

@@ -1,0 +1,9 @@
+{
+  "agent": "codex",
+  "version": "0.172.0",
+  "cols": 140,
+  "rows": 45,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c",
+  "note": "Conversation titles, search text, project and session metadata are synthetic."
+}

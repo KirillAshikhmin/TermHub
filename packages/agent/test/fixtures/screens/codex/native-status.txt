@@ -1,0 +1,40 @@
+[1;2m› [0m4/status
+
+
+[2m• [0mI’ll check the current workspace status.
+
+[1m•[0m [1mRan[0m git status --short --branch
+[2m  └ fatal: not a git repository (or any of the parent directories): .git[0m
+
+[2m• [0mThere’s no active goal, and the current workspace is outside a Git repository.
+
+[2m  Worked for 6s • 13:19[0m
+
+[2m• [0mPermission selection requested: Read Only
+
+/status
+
+  >_ [1mOpenAI Codex[0;2m (v0.172.0)[0m
+
+  Visit [4m]8;;https://chatgpt.com/settings/usage\https://chatgpt.com/settings/usage[0m]8;;\ for up-to-date
+  information on rate limits and credits
+
+[2m  Model:               [0mGPT-6.2-Sol[2m (reasoning low, summaries auto)[0m
+[2m  Model provider:      [0mopenai
+[2m  Directory:           [0m/tmp/codex-native/project
+[2m  Permissions:         [0mRead Only (Ask for approval)
+[2m  Agents.md:           [0m<none>
+  Account:             user@example.test (Example plan)
+[2m  ChatGPT workspace:   [0m00000000-0000-0000-0000-000000000100
+[2m  Thread name:         [0mПроверить статус
+[2m  Collaboration mode:  [0mDefault
+[2m  Session:             [0m00000000-0000-0000-0000-000000000001
+
+[2m  Context window:      [0m99% left[2m (18.2K used / 475K)[0m
+[2m  Weekly limit:        [0m[███████████████████░] 95% left[2m (resets 10:37 on 10 Dec)[0m
+
+
+[1m›[0m [2mAsk Codex to do anything[0m
+
+  GPT-6.2-Sol low · /tmp/codex-native/project · Проверить статус
+  [1m←[0m for agents · [1m?[0m for shortcuts

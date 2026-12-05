@@ -1,0 +1,10 @@
+{
+  "agent": "claude",
+  "version": "2.1.332",
+  "cols": 120,
+  "rows": 42,
+  "alt": true,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c",
+  "evidence": "live isolated CLI; temporary CLAUDE_CONFIG_DIR"
+}

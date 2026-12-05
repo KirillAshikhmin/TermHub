@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { forgetCaps } from '../src/capabilities';
 import { mountChat } from '../src/chat';
+import { createDraftStore } from '../src/draft-store';
 import { setLang, t } from '../src/i18n';
 import type { DetailResult, FeedEntry, FeedOptions, FeedPage, FeedResult, Transport } from '../src/transport';
 import { sessionViewPref } from '../src/view-pref';
@@ -320,6 +321,411 @@ describe('оболочка чата', () => {
     broken = false;
     await vi.advanceTimersByTimeAsync(3100);
     expect(host.querySelector<HTMLElement>('.th-chat__offline')!.hidden).toBe(true);
+    chat.teardown();
+  });
+
+  it('замена транскрипта по устаревшему курсору очищает прежние результаты',async()=>{
+    let replaced=false, stale=false;
+    const {transport}=fixture(()=>{
+      if(replaced&&!stale){stale=true;return {ok:false,reason:'cursor-stale',detail:''};}
+      return page({entries:[{...AGENT,id:replaced?'new':'old',cursor:replaced?'new':'old',text:replaced?'[New](/root/a/new.pdf)':'[Old](/root/a/old.pdf)'}]});
+    });
+    const chat=mountChat(host,'work',transport);await flush();
+    host.querySelector<HTMLButtonElement>('.th-chat-results__toggle')!.click();
+    expect(host.querySelector('.th-chat-results__list')?.textContent).toContain('old.pdf');
+    replaced=true;chat.refresh();await flush();
+    expect(host.querySelector('.th-chat-results__list')?.textContent).not.toContain('old.pdf');
+    expect(host.querySelector('.th-chat-results__list')?.textContent).toContain('new.pdf');
+    chat.teardown();
+  });
+
+  it('refreshes the transcript after resume even when a feed read was already in flight', async () => {
+    let pageId = 'old';
+    let delayNext = false;
+    let release: (() => void) | undefined;
+    const fx = fixture(() => page({ tail: pageId, entries: [{ ...AGENT, id: pageId, cursor: pageId, text: pageId }] }));
+    const feed = fx.transport.feed;
+    fx.transport.feed = async (session, opts) => {
+      if (opts?.after === 'old' && delayNext) {
+        delayNext = false;
+        await new Promise<void>((resolve) => { release = resolve; });
+        return page({ tail: 'old' });
+      }
+      if (opts?.after === 'old' && pageId === 'new') return { ok: false, reason: 'cursor-stale', detail: '' };
+      return feed(session, opts);
+    };
+    const menu = {
+      kind: 'menu', menu: 'resume',
+      resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'New', selected: true }] },
+    } as const;
+    fx.transport.live = async () => ({ ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: {
+      ...menu, resume: { ...menu.resume, entries: [...menu.resume.entries] },
+    } });
+    fx.transport.act = async (_session, action) => {
+      if (action.kind === 'resume') pageId = 'new';
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', fx.transport);
+    await flush();
+    expect(chat.entries().map((entry) => entry.id)).toEqual(['old']);
+    // Задерживаем запрос по прежнему курсору в момент выбора беседы.
+    delayNext = true;
+    chat.refresh();
+    await flush();
+    expect(release).toBeDefined();
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await flush();
+    release!();
+    await flush();
+    expect(chat.entries().map((entry) => entry.id)).toEqual(['new']);
+    expect(host.querySelector('.th-resume')).toBeNull();
+    chat.teardown();
+  });
+
+  it('removes old local rows and disables even a captured Retry when resuming', async () => {
+    const fx = fixture(() => page({ entries: [AGENT] }));
+    const resume = {
+      kind: 'menu' as const, menu: 'resume',
+      resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'Next thread', selected: true }] },
+    };
+    let picked = false;
+    fx.transport.live = async () => ({
+      ok: true, agent: 'claude', tested: true, models: [], modes: [], screen: picked ? { kind: 'idle' } : resume,
+    });
+    fx.transport.act = async () => {
+      picked = true;
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', fx.transport);
+    await flush();
+    const run = vi.fn();
+    chat.addLocal('/resume', 'command');
+    const old = chat.addLocal('Previous failed prompt');
+    old.set('failed', { actions: [{ label: 'Retry', run }] });
+    const retry = host.querySelector<HTMLButtonElement>('.th-feed__local-btn')!;
+    expect(host.querySelectorAll('.th-feed__entry[data-state]')).toHaveLength(2);
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await flush();
+    expect(host.querySelectorAll('.th-feed__entry[data-state]')).toHaveLength(0);
+    retry.click();
+    expect(run).not.toHaveBeenCalled();
+    chat.teardown();
+  });
+
+  it.each([1200, 10000])('reads a cursorless tail for a selected fork after a resolver delay of %d ms', async (delay) => {
+    vi.useFakeTimers();
+    const requested: FeedOptions[] = [];
+    const parent = page({ head: 'parent', tail: 'parent', transcript: 'parent',
+      entries: [{ ...AGENT, id: 'parent', cursor: 'parent', text: 'parent' }] });
+    const child = page({ live: true, head: 'parent', tail: 'child', transcript: 'child',
+      entries: [...parent.entries, { ...AGENT, id: 'child', cursor: 'child', text: 'child' }] });
+    const fx = fixture(() => parent);
+    let selected = false;
+    let readyAt = Infinity;
+    fx.transport.feed = async (_session, opts = {}) => {
+      if (opts.limit === undefined) return parent;
+      requested.push(opts);
+      if (!selected) return parent;
+      if (Date.now() < readyAt) return opts.after ? { ...parent, entries: [] } : parent;
+      if (opts.after && opts.after === 'parent') return { ...parent, transcript: 'child', entries: [] };
+      return child;
+    };
+    fx.transport.live = async () => ({
+      ok: true, agent: 'codex', tested: true, modes: [], models: [], screen: selected ? { kind: 'idle' } : {
+        kind: 'menu', menu: 'resume',
+        resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'Fork', selected: true }] },
+      },
+    });
+    fx.transport.act = async (_session, action) => {
+      if (action.kind === 'resume') {
+        selected = true;
+        readyAt = Date.now() + delay;
+      }
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', fx.transport);
+    await vi.advanceTimersByTimeAsync(10);
+    requested.length = 0;
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requested[0]).not.toHaveProperty('after');
+    expect(chat.entries().map(({ id }) => id)).toEqual(['parent']);
+    await vi.advanceTimersByTimeAsync(delay + 2100);
+    expect(requested.filter((request) => request.after === undefined).length).toBeGreaterThan(1);
+    expect(chat.entries().map(({ id }) => id)).toEqual(['parent', 'child']);
+    chat.teardown();
+  });
+
+  it('disables a Retry added after reselecting the same transcript when a later external switch arrives', async () => {
+    vi.useFakeTimers();
+    let transcript = 'a';
+    let picked = false;
+    const fx = fixture(() => page({ live: true, transcript, entries: [{ ...AGENT, id: transcript }] }));
+    fx.transport.live = async () => ({
+      ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: picked ? { kind: 'idle' } : {
+        kind: 'menu', menu: 'resume',
+        resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'A', selected: true }] },
+      },
+    });
+    fx.transport.act = async () => {
+      picked = true;
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', fx.transport);
+    await vi.advanceTimersByTimeAsync(10);
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await vi.advanceTimersByTimeAsync(9100);
+    expect(chat.entries().map(({ id }) => id)).toEqual(['a']);
+
+    const run = vi.fn();
+    chat.addLocal('Old failed prompt', 'failed').set('failed', { actions: [{ label: 'Retry', run }] });
+    const retry = host.querySelector<HTMLButtonElement>('.th-feed__local-btn')!;
+    chat.refresh();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(retry.isConnected).toBe(true);
+    transcript = 'b';
+    chat.refresh();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.entries().map(({ id }) => id)).toEqual(['b']);
+    retry.click();
+    expect(run).not.toHaveBeenCalled();
+    expect(retry.isConnected).toBe(false);
+    chat.teardown();
+  });
+
+  it('prevents retrying a late busy reply in B after locally reselecting A', async () => {
+    vi.useFakeTimers();
+    let transcript = 'a';
+    let selected = false;
+    let finish: (() => void) | undefined;
+    const sends: string[] = [];
+    const { transport } = fixture(() => page({ live: true, transcript, entries: [{ ...AGENT, id: transcript }] }));
+    transport.live = async () => ({
+      ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: selected ? { kind: 'idle' } : {
+        kind: 'menu', menu: 'resume',
+        resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'A', selected: true }] },
+      },
+    });
+    transport.act = async (_session, action) => {
+      if (action.kind === 'resume') selected = true;
+      if (action.kind === 'prompt') {
+        sends.push(transcript);
+        if (transcript === 'a') await new Promise<void>((resolve) => { finish = resolve; });
+        return { ok: false, reason: 'busy', detail: '' };
+      }
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', transport);
+    await vi.advanceTimersByTimeAsync(10);
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    chat.composer!.setText('Prompt from A');
+    host.querySelector<HTMLButtonElement>('.th-composer__send')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sends).toEqual(['a']);
+
+    transcript = 'b';
+    chat.refresh();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.entries().map(({ id }) => id)).toEqual(['b']);
+    finish!();
+    await vi.advanceTimersByTimeAsync(10);
+    const retry = [...host.querySelectorAll<HTMLButtonElement>('.th-feed__local-btn')]
+      .find((button) => button.textContent === t('chat.composer.retry'));
+    retry?.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sends).toEqual(['a']);
+    expect(retry).toBeUndefined();
+    host.querySelector<HTMLButtonElement>('.th-composer__recovery button')!.click();
+    expect(chat.composer!.text()).toBe('Prompt from A');
+    chat.teardown();
+  });
+
+  it('preserves a pending send started in B when another tab observes A to B, including across reload', async () => {
+    vi.useFakeTimers();
+    let transcript = 'a';
+    let finish: (() => void) | undefined;
+    const answer = () => page({ live: true, transcript, entries: [{ ...AGENT, id: transcript }] });
+    const sender = fixture(answer).transport;
+    sender.live = async () => ({
+      ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: transcript === 'b' ? { kind: 'idle' } : {
+        kind: 'menu', menu: 'resume',
+        resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'B', selected: true }] },
+      },
+    });
+    sender.act = async (_session, action) => {
+      if (action.kind === 'resume') transcript = 'b';
+      if (action.kind === 'prompt') await new Promise<void>((resolve) => { finish = resolve; });
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const other = fixture(answer).transport;
+    other.live = async () => ({ ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: { kind: 'idle' } });
+    const otherHost = document.body.appendChild(document.createElement('div'));
+    const first = mountChat(host, 'work', sender);
+    const second = mountChat(otherHost, 'work', other);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(second.entries().map(({ id }) => id)).toEqual(['a']);
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(first.entries().map(({ id }) => id)).toEqual(['b']);
+    const field = host.querySelector<HTMLTextAreaElement>('textarea')!;
+    field.value = 'Pending in B';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector<HTMLButtonElement>('.th-composer__send')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    const draft = createDraftStore({ origin: location.origin, storageKey: `lan:${location.origin}`, access: 'owner' }, 'work');
+    const pending = draft.read().pending;
+    expect(pending).toMatchObject({ text: 'Pending in B', transcript: 'b' });
+    for (let i = 0; i < 2; i += 1) {
+      second.refresh();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(second.entries().map(({ id }) => id)).toEqual(['b']);
+      expect(draft.read().pending).toEqual(pending);
+    }
+    second.teardown();
+    const reloaded = mountChat(otherHost, 'work', other);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(otherHost.querySelector('.th-feed__local-btn')?.textContent).toBe(t('chat.composer.checkRetry'));
+    expect(otherHost.querySelector('.th-composer__recovery button')).toBeNull();
+    expect(draft.read().pending).toEqual(pending);
+    finish!();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(draft.read().pending).toBeNull();
+    expect(draft.read().recoveries).toBeUndefined();
+    reloaded.teardown();
+    const afterDelivery = mountChat(otherHost, 'work', other);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(otherHost.querySelector('.th-feed__entry--local')).toBeNull();
+    expect(otherHost.querySelector('.th-composer__recovery button')).toBeNull();
+    afterDelivery.teardown();
+    first.teardown();
+  });
+
+  it('offers only text recovery after reloading into a different transcript with an uncertain send', async () => {
+    vi.useFakeTimers();
+    const draft = createDraftStore({ origin: location.origin, storageKey: `lan:${location.origin}`, access: 'owner' }, 'work');
+    const attempt = { key: 'from-a', text: 'Uncertain send from A', at: Date.now(), knownHumanIds: [], state: 'sending' as const, over: false, transcript: 'a' };
+    expect(draft.beginAttempt(attempt)).toBe(true);
+    const { transport } = fixture(() => page({ live: true, transcript: 'b', entries: [{ ...AGENT, id: 'b' }] }));
+    transport.live = async () => ({ ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: { kind: 'idle' } });
+    transport.act = vi.fn<Transport['act']>(async () => ({ ok: true, screen: { kind: 'idle' } }));
+    const chat = mountChat(host, 'work', transport);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(host.querySelector('.th-feed__local-btn')).toBeNull();
+    expect(draft.read().pending).toBeNull();
+    const recover = host.querySelector<HTMLButtonElement>('.th-composer__recovery button')!;
+    expect(recover).toBeTruthy();
+    recover.click();
+    expect(host.querySelector('textarea')?.value).toBe(attempt.text);
+    expect(transport.act).not.toHaveBeenCalled();
+    chat.teardown();
+  });
+
+  it.each([
+    { wait: 0, lost: false },
+    { wait: 9100, lost: false },
+    { wait: 9100, lost: true },
+  ])('retains the outcome of a send during an unresolved resume at $wait ms (lost reply $lost)', async ({ wait, lost }) => {
+    vi.useFakeTimers();
+    let active = 'a';
+    let transcript = 'a';
+    let finish: ((lost: boolean) => void) | undefined;
+    const sends: string[] = [];
+    const { transport } = fixture(() => page({ live: true, transcript, entries: [{ ...AGENT, id: transcript }] }));
+    transport.live = async () => ({
+      ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: active === 'b' ? { kind: 'idle' } : {
+        kind: 'menu', menu: 'resume',
+        resume: { stamp: 'aa'.repeat(32), query: '', canClear: false, entries: [{ key: '1', label: 'B', selected: true }] },
+      },
+    });
+    transport.act = async (_session, action) => {
+      if (action.kind === 'resume') active = 'b';
+      if (action.kind === 'prompt') {
+        sends.push(active);
+        await new Promise<void>((resolve, reject) => {
+          finish = (lost) => lost ? reject(new Error('Lost reply')) : resolve();
+        });
+      }
+      return { ok: true, screen: { kind: 'idle' } };
+    };
+    const chat = mountChat(host, 'work', transport);
+    await vi.advanceTimersByTimeAsync(10);
+    host.querySelector<HTMLButtonElement>('.th-resume__entry')!.click();
+    await vi.advanceTimersByTimeAsync(wait + 10);
+    chat.composer!.setText('Prompt for the selected conversation');
+    host.querySelector<HTMLButtonElement>('.th-composer__send')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sends).toEqual(['b']);
+    const store = createDraftStore({ origin: location.origin, storageKey: `lan:${location.origin}`, access: 'owner' }, 'work');
+    const pending = store.read().pending;
+    expect(pending?.text).toBe('Prompt for the selected conversation');
+    expect(pending?.transcript).toBeUndefined();
+    if (lost) {
+      finish!(true);
+      await vi.advanceTimersByTimeAsync(10);
+      expect([...host.querySelectorAll('.th-feed__local-btn')].map((button) => button.textContent)).toEqual([t('chat.composer.toField')]);
+    }
+
+    transcript = 'b';
+    chat.refresh();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.entries().map(({ id }) => id)).toEqual(['b']);
+    if (lost) {
+      expect(store.read().recoveries).toEqual([{ key: pending?.key, text: pending?.text }]);
+      const recover = host.querySelector<HTMLButtonElement>('.th-composer__recovery button')!;
+      expect(recover).toBeTruthy();
+      recover.click();
+      expect(chat.composer?.text()).toBe(pending?.text);
+    } else {
+      expect(store.read().pending).toEqual(pending);
+      finish!(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(store.read().recoveries).toBeUndefined();
+      expect(host.querySelector('.th-composer__recovery button')).toBeNull();
+    }
+    expect(store.read().pending).toBeNull();
+    chat.teardown();
+  });
+
+  it.each(['no-transcript', 'legacy'])('makes an unverifiable persisted attempt recoverable as text in %s', async (caseName) => {
+    vi.useFakeTimers();
+    const store = createDraftStore({ origin: location.origin, storageKey: `lan:${location.origin}`, access: 'owner' }, 'work');
+    const previous = { key: 'from-a', text: 'Uncertain send from A', at: Date.now(), knownHumanIds: [], state: 'sending' as const, over: false };
+    expect(store.beginAttempt(caseName === 'legacy' ? previous : { ...previous, transcript: 'a' })).toBe(true);
+    store.write({ text: 'Unsaved follow-up', files: [] });
+    const { transport } = fixture(() => caseName === 'legacy'
+      ? page({ transcript: 'b', entries: [{ ...AGENT, id: 'b' }] })
+      : { ok: false, reason: 'no-transcript', detail: '' });
+    transport.live = async () => ({ ok: true, agent: 'claude', tested: true, modes: [], models: [], screen: { kind: 'idle' } });
+    const act = transport.act = vi.fn<Transport['act']>(async () => ({ ok: true, screen: { kind: 'idle' } }));
+    const chat = mountChat(host, 'work', transport);
+    await vi.advanceTimersByTimeAsync(10);
+    host.querySelectorAll<HTMLButtonElement>('.th-feed__local-btn')
+      .forEach((button) => { if (button.textContent === t('chat.composer.checkRetry')) button.click(); });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(act).not.toHaveBeenCalled();
+    const recover = host.querySelector<HTMLButtonElement>('.th-composer__recovery button');
+    expect(recover).toBeTruthy();
+    recover!.click();
+    expect(chat.composer?.text()).toBe(`${previous.text}\nUnsaved follow-up`);
+    expect(store.read().pending).toBeNull();
+    expect(host.querySelector('.th-composer__recovery button')).toBeNull();
+    expect(act).not.toHaveBeenCalled();
+
+    chat.composer!.setText('Start a fresh request');
+    host.querySelector<HTMLButtonElement>('.th-composer__send')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(act.mock.calls.map(([, action]) => action)).toEqual([expect.objectContaining({ kind: 'prompt', text: 'Start a fresh request' })]);
+    chat.teardown();
+  });
+
+  it('результат из подробностей действия появляется в общей панели',async()=>{
+    const {transport}=fixture(()=>page({entries:[{...TOOL,id:'asset',cursor:'asset',detail:true}]}),
+      ()=>({ok:true,assets:[{kind:'resource',path:'/root/a/result.pdf'}],output:'done'}));
+    const chat=mountChat(host,'work',transport);await flush();
+    host.querySelector<HTMLElement>('.th-tool__head')!.click();await flush();
+    host.querySelector<HTMLButtonElement>('.th-chat-results__toggle')!.click();
+    expect(host.querySelector('.th-chat-results__list')?.textContent).toContain('result.pdf');
     chat.teardown();
   });
 

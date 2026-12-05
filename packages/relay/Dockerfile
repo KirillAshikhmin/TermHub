@@ -17,8 +17,17 @@ RUN npm ci --ignore-scripts
 COPY . .
 
 # protocol → web (кладёт бандл и в relay/static) → relay; затем срезаем dev-deps.
+# На небольшом VPS автоматическая куча Node слишком мала для Mermaid/PDF.
+# Аргумент действует только во время сборки web, не в контейнере relay.
+ARG WEB_BUILD_HEAP_MB=1536
+# Для малых VPS можно передать уже проверенную web-сборку внутри build-контекста.
+ARG WEB_PREBUILT_DIR=
 RUN npm run build -w @termhub/protocol \
- && npm run build -w @termhub/web \
+ && if [ -n "$WEB_PREBUILT_DIR" ]; then \
+      test -f "$WEB_PREBUILT_DIR/index.html" \
+      && mkdir -p packages/relay/static \
+      && cp -a "$WEB_PREBUILT_DIR/." packages/relay/static/; \
+    else NODE_OPTIONS="--max-old-space-size=${WEB_BUILD_HEAP_MB}" npm run build -w @termhub/web; fi \
  && npm run build -w @termhub/relay \
  && npm prune --omit=dev --ignore-scripts
 

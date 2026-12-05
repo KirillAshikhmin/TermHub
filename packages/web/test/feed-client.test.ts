@@ -234,12 +234,14 @@ describe('перечень опций один на оба пути', () => {
 
     await new LanTransport().feed('work', opts);
 
-    const { transport, ws, agentDec, firstEncrypted } = streaming();
-    void transport.feed('work', opts);
+    const { transport, ws, agentEnc, agentDec, firstEncrypted } = streaming();
+    const relayPage = transport.feed('work', opts);
     const sent = decodeFrame(agentDec.pull(ws.sent[firstEncrypted] as Uint8Array));
 
     expect(urls).toEqual(['/api/feed?session=work&limit=50&before=77%3A0&after=77%3A512&around=88%3A1']);
     expect(frameJson<Record<string, unknown>>(sent)).toEqual({ session: 'work', ...opts });
+    ws.deliverBinary(agentEnc.push(jsonFrame(FrameType.FeedResult, 0, PAGE)));
+    await expect(relayPage).resolves.toEqual(PAGE);
   });
 });
 

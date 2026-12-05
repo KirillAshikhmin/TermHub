@@ -1,0 +1,42 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with high effort · API Usage Billing
+ ▝▝   ▝▝   /tmp/native-probe/project
+
+
+❯ /model
+  ⎿  Set model to Sonnet 5.5 for this session only with high effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Add allow permission rule
+
+    Read(./probe.txt)
+
+  Where should this rule be saved?
+  ❯ 1. Project settings (local)  Saved in .claude/settings.local.json
+    2. Project settings          Checked in at .claude/settings.json
+    3. User settings             Saved in ~/.claude/settings.json
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import type { ServerResponse } from 'node:http';
+import { VISUALIZATION_CSP } from '@termhub/protocol/visualization';
 
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const NO_CACHE = 'no-cache';
@@ -14,12 +15,12 @@ const NO_CACHE = 'no-cache';
 /** Защитные заголовки PWA (зеркало agent/server.ts: relay раздаёт тот же бандл). */
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; " +
+    "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; " +
     "style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; " +
     "font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
+  'Permissions-Policy': 'geolocation=(), microphone=(self), camera=()',
 };
 
 const MIME: Record<string, string> = {
@@ -52,6 +53,7 @@ export function serveStatic(
   pathname: string,
   staticDir: string | undefined,
   chunked = false,
+  acceptEncoding = '',
 ): void {
   if (staticDir) {
     const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
@@ -60,9 +62,9 @@ export function serveStatic(
       sendPlain(res, 403, 'forbidden');
       return;
     }
-    if (isFile(full)) return sendFile(res, full, staticDir, chunked);
+    if (isFile(full)) return sendFile(res, full, staticDir, chunked, acceptEncoding);
     const index = path.join(staticDir, 'index.html');
-    if (isFile(index)) return sendFile(res, index, staticDir, chunked);
+    if (isFile(index)) return sendFile(res, index, staticDir, chunked, acceptEncoding);
   }
   const buf = Buffer.from(PLACEHOLDER_HTML, 'utf8');
   res.writeHead(200, {
@@ -82,11 +84,11 @@ function isFile(file: string): boolean {
   }
 }
 
-function sendFile(res: ServerResponse, full: string, staticDir: string, chunked: boolean): void {
+function sendFile(res: ServerResponse, full: string, staticDir: string, chunked: boolean, acceptEncoding: string): void {
   const type = MIME[path.extname(full).toLowerCase()] ?? 'application/octet-stream';
   const relFromRoot = path.relative(staticDir, full).split(path.sep);
   const cache = relFromRoot[0] === 'assets' ? IMMUTABLE_CACHE : NO_CACHE;
-  let data = fs.readFileSync(full);
+  let data: Buffer = fs.readFileSync(full);
   if (chunked && path.basename(full) === 'index.html') data = Buffer.from(bootIndex(data.toString('utf8')), 'utf8');
   const headers: Record<string, string | number> = {
     'Content-Type': type,
@@ -95,17 +97,36 @@ function sendFile(res: ServerResponse, full: string, staticDir: string, chunked:
     ...SECURITY_HEADERS,
   };
   if (chunked) headers.Connection = 'close';
+  // SW и его importScripts загружаются до обработчика кусков, напрямую по сети.
+  const workerScript = relFromRoot.join('/') === 'sw.js' || /^assets\/sw-part-[a-f0-9]+\.js$/.test(relFromRoot.join('/'));
+  if (chunked && workerScript) {
+    headers.Vary = 'Accept-Encoding';
+    const accepted = new Map(acceptEncoding.toLowerCase().split(',').map((item) => {
+      const [name, ...params] = item.trim().split(';');
+      const q = params.find((param) => param.trim().startsWith('q='));
+      const quality = q ? Number(q.trim().slice(2)) : 1;
+      return [name!, Number.isFinite(quality) && quality >= 0 && quality <= 1 ? quality : 0] as const;
+    }));
+    const quality = (name: string): number => accepted.get(name) ?? accepted.get('*') ?? 0;
+    const encoding = quality('br') > 0 && quality('br') >= quality('gzip') ? 'br' : quality('gzip') > 0 ? 'gzip' : undefined;
+    if (encoding) {
+      data = encoding === 'br' ? brotlied(full) : gzipped(full);
+      headers['Content-Encoding'] = encoding;
+      headers['Content-Length'] = data.length;
+    }
+  }
+  if (relFromRoot.join('/') === 'visualization.html') headers['Content-Security-Policy'] = VISUALIZATION_CSP;
   res.writeHead(200, headers);
   res.end(data);
 }
 
 // ── Раздача кусками ───────────────────────────────────────────────────────────
 // Там, где фильтр душит каждое соединение после пары десятков пакетов, бандл целиком
-// не доезжает никогда, а кусок до 8 КБ на свежем соединении проходит. Поэтому файл
+// не доезжает никогда, а короткий кусок на свежем соединении проходит. Поэтому файл
 // сжимается и режется на куски `/_c/<номер>/<путь>`; собирает их service worker.
 
 /** Размер куска: вместе с TLS-рукопожатием укладывается в лимит потока с запасом. */
-export const CHUNK_BYTES = 8 * 1024;
+export const CHUNK_BYTES = 2 * 1024;
 /** Путь пробы: на него отвечает service worker, если умеет собирать куски. */
 export const CHUNK_PROBE_PATH = '/__sw-chunked';
 
@@ -119,6 +140,16 @@ function gzipped(full: string): Buffer {
   const gz = zlib.gzipSync(fs.readFileSync(full), { level: 9 });
   gzCache.set(full, { stamp, gz });
   return gz;
+}
+
+const brCache = new Map<string, { stamp: string; data: Buffer }>();
+function brotlied(full: string): Buffer {
+  const st = fs.statSync(full), stamp = `${st.mtimeMs}:${st.size}`;
+  const cached = brCache.get(full);
+  if (cached?.stamp === stamp) return cached.data;
+  const data = zlib.brotliCompressSync(fs.readFileSync(full), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
+  brCache.set(full, { stamp, data });
+  return data;
 }
 
 /** Отдаёт кусок `/_c/<i>/<путь>` сжатого файла; число кусков и тип — в заголовках. */

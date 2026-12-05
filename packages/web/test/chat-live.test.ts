@@ -2,7 +2,7 @@
 // Живая часть чата: опрос экрана, полоса состояния и «Стоп», карточка вопроса, режим,
 // модель, контекст и расход, окошко терминала, плашка версии, обрыв связи.
 // Транспорт подделан (единственный шов); экраны — по форме провода из interfaces.md.
-import type { ActResult, ChatAction, LiveResult, LiveState, ScreenState } from '@termhub/protocol/chat';
+import type { ActResult, ChatAction, LiveResult, LiveState, NativeCommand, ScreenNative, ScreenState } from '@termhub/protocol/chat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { healthRows } from '../src/chat-health';
@@ -140,6 +140,41 @@ describe('опрос экрана', () => {
 });
 
 describe('карточка вопроса с предпросмотром', () => {
+  it('показывает назначение Bash, команду и предупреждение перед выбором, обновляет таймер на месте', async () => {
+    const body = 'printf "<sample>"';
+    const request = (time: string): ScreenState => ({
+      kind: 'permission',
+      question: {
+        stamp: 'bash1', title: 'Показать пример', body, options: [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }],
+        permission: { tool: 'Bash', notice: `Проверить команду. Осталось ${time}` },
+      },
+    });
+    const fx = fixture(live(request('0:51')));
+    await mount(fx);
+    const card = q('.th-live-q')!;
+    const command = card.querySelector('pre')!;
+    const yes = card.querySelector('button')!;
+    expect(card.textContent).toContain('Разрешить выполнение команды Bash?');
+    expect(card.textContent).toContain('Показать пример');
+    expect(command.textContent).toBe(body);
+    expect(command.childElementCount).toBe(0);
+    expect([...card.children].map((n) => n.textContent)).toEqual([
+      'Разрешить выполнение команды Bash?', 'Показать пример', body, 'Проверить команду. Осталось 0:51', 'YesNo',
+    ]);
+    yes.focus();
+    command.scrollTop = 90;
+    fx.next(live(request('0:50')));
+    await run(1000);
+    expect(card.textContent).toContain('0:50');
+    expect(q('.th-live-q')).toBe(card);
+    expect(document.activeElement).toBe(yes);
+    expect(command.scrollTop).toBe(90);
+    expect(fx.acts).toEqual([]);
+    yes.click();
+    await run();
+    expect(fx.acts).toEqual([{ kind: 'answer', stamp: 'bash1', option: '1' }]);
+  });
+
   it('текст рамки агента стоит в карточке под вариантами', async () => {
     const fx = fixture(
       live({
@@ -1157,5 +1192,360 @@ describe('фоновые агенты и команды', () => {
     handle = undefined;
     expect(q('.th-live__sheet')).toBeNull();
     expect(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))).not.toThrow();
+  });
+});
+
+describe('structured activity remains separate from screen authority', () => {
+  it('shows a fresh lifecycle state without enabling controls from it', async () => {
+    const fx = fixture(live(IDLE, { activity: { kind: 'working', source: 'codex-transcript', at: Date.now(), observedAt: Date.now() } }));
+    await mount(fx);
+    expect(q('.th-live__state')!.textContent).toBe(t('chat.live.working'));
+    expect(q('.th-live__state')!.title).toContain('codex-transcript');
+    expect(q('.th-live__stop')!.hidden).toBe(true);
+    expect(handle!.state()!.screen.kind).toBe('idle');
+  });
+  it('questions retain priority over lifecycle idle', async () => {
+    const fx = fixture(live(QUESTION, { activity: { kind: 'idle', source: 'claude-hook', at: Date.now(), observedAt: Date.now() } }));
+    await mount(fx);
+    expect(q('.th-live__state')!.textContent).toContain(t('chat.live.asking'));
+    expect(q('.th-live-q')).not.toBeNull();
+    expect(fx.acts).toEqual([]);
+  });
+  it('old lifecycle metadata falls back to the current screen', async () => {
+    const fx = fixture(live(IDLE, { activity: { kind: 'working', source: 'codex-transcript', at: Date.now() - 130000, observedAt: Date.now() } }));
+    await mount(fx); expect(q('.th-live__state')!.textContent).toBe(t('chat.live.idle'));
+  });
+});
+
+describe('resume picker', () => {
+  const resume: ScreenState = {
+    kind: 'menu', menu: 'resume',
+    resume: {
+      stamp: 'ab'.repeat(32), query: '', canClear: false, summary: '1 / 2',
+      entries: [{ key: '1', label: 'Alpha project', selected: true }, { key: '2', label: 'Beta project', meta: '2 days ago' }],
+    },
+  };
+
+  it('opens from the /resume response and keeps the explicit terminal available', async () => {
+    const fx = fixture(live(IDLE));
+    const handle = await mount(fx);
+    fx.actNext({ ok: true, screen: resume });
+    await handle.act({ kind: 'prompt', text: '/resume' });
+    expect(q('.th-resume')?.textContent).toContain('Beta project');
+    expect(mountedTerms).toHaveLength(0);
+    q<HTMLButtonElement>('.th-live__term-btn')!.click();
+    await run();
+    expect(mountedTerms).toHaveLength(1);
+  });
+
+  it('preserves a focused search across polls and submits only on confirmation', async () => {
+    const fx = fixture(live(resume));
+    await mount(fx);
+    const input = q<HTMLInputElement>('.th-resume input')!;
+    expect(input).toBeTruthy();
+    input.focus();
+    input.value = 'my search';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const fresh = { ...resume, resume: { ...resume.resume!, stamp: 'bc'.repeat(32) } };
+    fx.next(live(fresh));
+    fx.actNext({ ok: true, screen: { ...fresh, resume: { ...fresh.resume, query: 'my search', canClear: true } } });
+    await run(1000);
+    expect(q('.th-resume input')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('my search');
+    expect(fx.acts).toEqual([]);
+    q('.th-resume form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await run();
+    expect(fx.acts).toEqual([{ kind: 'resume', op: 'search', stamp: 'bc'.repeat(32), query: 'my search' }]);
+  });
+
+  it('keeps the separator typed after an applied query during a poll', async () => {
+    const searched = { ...resume, resume: { ...resume.resume!, query: 'foo', canClear: true } };
+    const fx = fixture(live(searched));
+    await mount(fx);
+    const input = q<HTMLInputElement>('.th-resume input')!;
+    input.focus();
+    input.value = 'foo ';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await run(1000);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('foo ');
+    expect(fx.acts).toEqual([]);
+  });
+
+  it.each([
+    { label: 'Beta project', meta: '2 days ago', keepFocus: true },
+    { label: 'Gamma project', meta: '2 days ago', keepFocus: false },
+    { label: 'Beta project', meta: '1 day ago', keepFocus: false },
+  ])('restores row focus only for the same conversation ($label, $meta)', async ({ label, meta, keepFocus }) => {
+    const fx = fixture(live(resume));
+    await mount(fx);
+    const row = () => q<HTMLButtonElement>('.th-resume__entry[data-key="2"]')!;
+    const before = row();
+    before.focus();
+    await run(1000);
+    expect(document.activeElement).toBe(before);
+
+    fx.next(live({
+      ...resume,
+      resume: {
+        ...resume.resume!,
+        stamp: 'bc'.repeat(32),
+        entries: [{ key: '1', label: 'Alpha project' }, { key: '2', label, meta, selected: true }],
+      },
+    }));
+    await run(1000);
+    expect(row()).not.toBe(before);
+    expect(document.activeElement === row()).toBe(keepFocus);
+  });
+
+  it('guards against another action and a late poll while selecting a conversation', async () => {
+    const fx = fixture(live(resume));
+    const handle = await mount(fx);
+    let finishPoll: ((result: LiveResult) => void) | undefined;
+    let finishAction: ((result: ActResult) => void) | undefined;
+    fx.transport.live = () => new Promise((resolve) => { finishPoll = resolve; });
+    fx.transport.act = (_session, action) => {
+      fx.acts.push(action);
+      return new Promise((resolve) => { finishAction = resolve; });
+    };
+
+    const poll = handle.refresh();
+    expect(finishPoll).toBeDefined();
+    const row = q<HTMLButtonElement>('.th-resume__entry')!;
+    row.click();
+    expect(qa('.th-resume button').every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+    row.click();
+    expect(fx.acts).toEqual([{ kind: 'resume', op: 'select', stamp: 'ab'.repeat(32), option: '1' }]);
+
+    finishAction!({ ok: true, screen: IDLE });
+    await run();
+    finishPoll!(live(resume));
+    await poll;
+    expect(q('.th-resume')).toBeNull();
+    expect(mountedTerms).toHaveLength(0);
+  });
+
+  it('keeps the selected conversation state when an older prompt replies late', async () => {
+    const fx = fixture(live(resume));
+    const handle = await mount(fx);
+    let finish: (result: ActResult) => void = () => {};
+    fx.transport.act = async (_session, action) => action.kind === 'prompt'
+      ? new Promise((resolve) => { finish = resolve; })
+      : { ok: true, screen: IDLE };
+
+    const old = handle.act({ kind: 'prompt', text: 'Old prompt' });
+    q<HTMLButtonElement>('.th-resume__entry')!.click();
+    await run();
+    finish({ ok: true, screen: { kind: 'working', queued: 2 } });
+    await old;
+    expect(handle.state()?.screen).toEqual(IDLE);
+  });
+
+  it('keeps a view-only or disconnected picker visible and disables its actions', async () => {
+    const viewOnly = fixture(live(resume), { write: false });
+    await mount(viewOnly);
+    expect(q('.th-resume')?.textContent).toContain('Alpha project');
+    expect(qa('.th-resume button').filter((button) => !(button as HTMLButtonElement).disabled)).toHaveLength(0);
+    handle!.teardown();
+
+    const offline = fixture(live(resume));
+    await mount(offline);
+    expect(qa('.th-resume button').filter((button) => !(button as HTMLButtonElement).disabled).length).toBeGreaterThan(0);
+    offline.next(new Error('offline'));
+    await run(1000);
+    expect(q('.th-resume')?.textContent).toContain('Alpha project');
+    expect(qa('.th-resume button').filter((button) => !(button as HTMLButtonElement).disabled)).toHaveLength(0);
+  });
+});
+
+describe('native commands', () => {
+  const native: ScreenNative = {
+    stamp: 'native-1', id: 'model', command: 'model', title: 'Select model',
+    entries: [{ key: '1', label: 'GPT-6', selected: true }, { key: '2', label: 'GPT-6 mini' }],
+    controls: [{ id: 'confirm', label: 'Continue' }, { id: 'cancel', label: 'Cancel' }], canMove: true,
+  };
+  const menu: ScreenState = { kind: 'menu', menu: 'model', native };
+  const commands: NativeCommand[] = ['model', 'permissions', 'new', 'fork', 'status', 'usage', 'context', 'tasks', 'rewind', 'mcp'];
+  const offered = (screen = IDLE): LiveState => live(screen, { nativeCommands: commands });
+
+  it('sends the entire /btw question and lets the user close the answer from chat', async () => {
+    setLang('ru');
+    const fx = fixture(offered());
+    const handle = await mount(fx);
+    const text = '/btw На каком я шаге?';
+    const panel: ScreenState = { kind: 'menu', menu: 'btw', native: {
+      id: 'btw', command: 'btw', title: text, body: 'На втором шаге.', stamp: 'btw-1',
+      entries: [], controls: [{ id: 'close', label: 'Close' }],
+    } };
+    fx.actNext({ ok: true, screen: panel });
+    await handle.act({ kind: 'prompt', text, key: 'btw-question' });
+    expect(q('.th-native')?.textContent).toContain('На втором шаге.');
+    const close = q<HTMLButtonElement>('[data-control="close"]')!;
+    expect(close.textContent).toBe('Закрыть');
+    fx.actNext({ ok: true, screen: IDLE });
+    close.click();
+    await run();
+    expect(fx.acts).toEqual([{ kind: 'prompt', text, key: 'btw-question' },
+      { kind: 'native', stamp: 'btw-1', op: 'control', control: 'close' }]);
+    expect(q('.th-native')).toBeNull();
+    expect(mountedTerms).toHaveLength(0);
+  });
+
+  it('renders any recognized native card without opening the terminal and keeps unknown menus as fallback', async () => {
+    const fx = fixture(offered(menu));
+    await mount(fx);
+    expect(q('.th-native')?.textContent).toContain('Select model');
+    expect(mountedTerms).toHaveLength(0);
+    fx.actNext({ ok: true, screen: { ...menu, native: { ...native, stamp: 'effort', id: 'effort', title: 'Select effort' } } });
+    q<HTMLButtonElement>('[data-control="confirm"]')!.click();
+    await run();
+    expect(q('.th-native')?.textContent).toContain('Select effort');
+    expect(fx.acts).toEqual([{ kind: 'native', stamp: 'native-1', op: 'control', control: 'confirm' }]);
+    fx.next(offered({ kind: 'menu', menu: 'custom' }));
+    await run(2000);
+    expect(q('.th-native')).toBeNull();
+    expect(mountedTerms).toHaveLength(1);
+  });
+
+  it('offers only declared commands, gives each launch a distinct bounded key, and uses the model command', async () => {
+    const fx = fixture(live(IDLE, { nativeCommands: ['permissions', 'model'] }));
+    await mount(fx);
+    const launcher = q<HTMLSelectElement>('.th-live__commands')!;
+    expect(launcher).not.toBeNull();
+    expect([...launcher.options].map((o) => o.value)).toEqual(['', 'permissions', 'model']);
+    expect(launcher.options[0]!.textContent).toBe(t('chat.native.commands'));
+    launcher.value = 'permissions';
+    launcher.dispatchEvent(new Event('change'));
+    await run();
+    q<HTMLButtonElement>('.th-live__model')!.click();
+    await run();
+    expect(fx.acts).toEqual([
+      { kind: 'command', command: 'permissions', key: expect.any(String) },
+      { kind: 'command', command: 'model', key: expect.any(String) },
+    ]);
+    const keys = fx.acts.map((action) => 'key' in action ? action.key : '');
+    expect(new Set(keys).size).toBe(2);
+    expect(keys.every((key) => key && key.length <= 128)).toBe(true);
+    fx.next(live(IDLE));
+    await run(1000);
+    expect(launcher.hidden).toBe(true);
+  });
+
+  it.each([
+    ['codex', '/model', 'model'], ['claude', '/permissions', 'permissions'], ['codex', '/new', 'new'],
+    ['claude', '/clear', 'new'], ['codex', '/clear', 'new'], ['codex', '/fork', 'fork'], ['claude', '/branch', 'fork'],
+    ['codex', '/status', 'status'], ['claude', '/usage', 'usage'], ['codex', '/context', 'context'],
+    ['codex', '/agents', 'tasks'], ['claude', '/tasks', 'tasks'], ['claude', '/rewind', 'rewind'], ['codex', '/mcp', 'mcp'],
+  ] as const)('routes the supported exact %s command %s', async (agent, text, command) => {
+    const fx = fixture(live(IDLE, { agent, nativeCommands: commands }));
+    const liveHandle = await mount(fx);
+    await liveHandle.act({ kind: 'prompt', text, key: 'composer-attempt' });
+    expect(fx.acts).toEqual([{ kind: 'command', command, key: 'composer-attempt' }]);
+  });
+
+  it('leaves command arguments and unsupported or other-agent aliases in the ordinary prompt path', async () => {
+    const fx = fixture(live(IDLE, { agent: 'claude', nativeCommands: ['model', 'new'] }));
+    const liveHandle = await mount(fx);
+    for (const text of ['/model sonnet', '/new', '/permissions']) await liveHandle.act({ kind: 'prompt', text, key: text });
+    expect(fx.acts).toEqual(['/model sonnet', '/new', '/permissions'].map((text) => ({ kind: 'prompt', text, key: text })));
+  });
+
+  it('ignores a late poll and old prompt ack after native navigation, without allowing a second pending action', async () => {
+    const fx = fixture(offered(menu));
+    const liveHandle = await mount(fx);
+    let finishPoll!: (result: LiveResult) => void;
+    let finishAction!: (result: ActResult) => void;
+    let finishPrompt!: (result: ActResult) => void;
+    fx.transport.live = () => new Promise((resolve) => { finishPoll = resolve; });
+    fx.transport.act = (_session, action) => {
+      fx.acts.push(action);
+      return new Promise((resolve) => { if (action.kind === 'prompt') finishPrompt = resolve; else finishAction = resolve; });
+    };
+    const oldPrompt = liveHandle.act({ kind: 'prompt', text: 'earlier' });
+    const poll = liveHandle.refresh();
+    const row = q<HTMLButtonElement>('.th-native__entry')!;
+    expect(row).not.toBeNull();
+    row.click();
+    row.dispatchEvent(new Event('click'));
+    await liveHandle.act({ kind: 'native', stamp: 'native-1', op: 'control', control: 'confirm' });
+    expect(fx.acts).toHaveLength(2);
+    expect(qa('.th-native button').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    const newer = { ...menu, native: { ...native, stamp: 'native-2', title: 'Newer menu' } };
+    finishAction({ ok: true, screen: newer });
+    await run();
+    finishPoll(offered(menu));
+    await poll;
+    finishPrompt({ ok: true, screen: IDLE });
+    await oldPrompt;
+    expect(liveHandle.state()?.screen.native?.title).toBe('Newer menu');
+  });
+
+  it.each(['read-only', 'offline', 'disconnected'] as const)('keeps native cards visible but blocks UI and direct actions when %s', async (mode) => {
+    const fx = fixture(offered(menu), mode === 'read-only' ? { write: false } : null);
+    const liveHandle = await mount(fx);
+    if (mode === 'offline') { fx.next(new Error('offline')); await run(1000); }
+    if (mode === 'disconnected') { Object.defineProperty(fx.transport, 'isStreaming', { value: false }); window.dispatchEvent(new Event('offline')); }
+    expect(q('.th-native')?.textContent).toContain('Select model');
+    expect(qa('.th-native button').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    q<HTMLButtonElement>('.th-native__entry')!.dispatchEvent(new Event('click'));
+    await liveHandle.act({ kind: 'native', stamp: 'native-1', op: 'select', option: '1' });
+    await liveHandle.act({ kind: 'command', command: 'new', key: 'blocked' });
+    expect(fx.acts).toEqual([]);
+  });
+
+  it('signals history replacement only on a successful historyChanged response', async () => {
+    const fx = fixture(offered());
+    const liveHandle = await mount(fx);
+    const histories: boolean[] = [];
+    liveHandle.subscribe((_state, _changed, historyChanged) => histories.push(historyChanged === true));
+    fx.actNext({ ok: true, screen: IDLE });
+    await liveHandle.act({ kind: 'command', command: 'model', key: 'model' });
+    fx.actNext({ ok: true, screen: IDLE, historyChanged: true });
+    await liveHandle.act({ kind: 'command', command: 'new', key: 'new' });
+    expect(histories).toEqual([false, true]);
+  });
+
+  it('applies a confirmed history change immediately even from the terminal fallback', async () => {
+    const fx = fixture(offered({ kind: 'unknown', why: 'unrecognized screen' }));
+    const liveHandle = await mount(fx);
+    await run(1000);
+    expect(liveHandle.state()?.screen.kind).toBe('unknown');
+    const histories: boolean[] = [];
+    liveHandle.subscribe((_state, _changed, historyChanged) => histories.push(historyChanged === true));
+    fx.actNext({ ok: true, screen: IDLE, historyChanged: true });
+    await liveHandle.act({ kind: 'prompt', text: '/custom-history-command' });
+    expect(liveHandle.state()?.screen.kind).toBe('idle');
+    expect(histories).toEqual([true]);
+  });
+
+  it('retains a passive report across idle polls and dismisses it locally without resurrecting it', async () => {
+    const report: ScreenNative = { stamp: 'report-1', id: 'status', command: 'status', title: 'Account status', body: 'Plan: Pro', entries: [], controls: [], report: true };
+    const fx = fixture(offered());
+    const liveHandle = await mount(fx);
+    fx.actNext({ ok: true, screen: { kind: 'idle', native: report } });
+    await liveHandle.act({ kind: 'command', command: 'status', key: 'status' });
+    await run(3000);
+    expect(q('.th-native')?.textContent).toContain('Plan: Pro');
+    q<HTMLButtonElement>('.th-native__dismiss')!.click();
+    expect(q('.th-native')).toBeNull();
+    fx.next(offered({ kind: 'idle', native: report }));
+    await run(1000);
+    expect(q('.th-native')).toBeNull();
+    expect(fx.acts).toHaveLength(1);
+  });
+
+  it('does not retry a failed command on reconnection', async () => {
+    const fx = fixture(offered());
+    await mount(fx);
+    fx.actNext(new Error('disconnected'));
+    const launcher = q<HTMLSelectElement>('.th-live__commands')!;
+    expect(launcher).not.toBeNull();
+    launcher.value = 'new';
+    launcher.dispatchEvent(new Event('change'));
+    await run();
+    window.dispatchEvent(new Event('online'));
+    await run(2000);
+    expect(fx.acts).toHaveLength(1);
   });
 });

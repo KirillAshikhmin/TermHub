@@ -1,3 +1,8 @@
+import { purgeRestoredLayout } from './workbench-layout';
+import { reconcileOfflineScope } from './offline-scope';
+import { offlineStore } from './offline-store';
+import { purgeDraftSource } from './draft-store';
+import { b64 } from './b64';
 // Оркестратор remote-режима (relay): выбор известного агента, пейринг по коду и
 // маршрутизация экранов поверх RelayTransport. Грузится ЛЕНИВО (динамический
 // import из main.ts) — вся крипто (libsodium) и relay-код живут в отдельном
@@ -26,6 +31,9 @@ import { openServersModal } from './servers';
 
 /** Роут, распознанный роутером main.ts. */
 export type RemoteRoute =
+  | { name: 'offline' }
+  | { name: 'projects' }
+  | { name: 'project'; projectId: string }
   | { name: 'login' }
   | { name: 'dashboard' }
   | { name: 'term'; session: string }
@@ -95,6 +103,11 @@ export async function createRemote(opts: { rerender: () => void; transport?: unk
   const onLink = (status: LinkStatus): void => {
     // Агент отверг устройство (пейринг отозван) — назад к выбору с пояснением.
     if (status === 'unauthorized') {
+      if (transport) {
+        const source = { origin: location.origin, storageKey: transport.storageKey };
+        purgeRestoredLayout(source);
+        purgeDraftSource(source); void offlineStore.purgeSource(source).catch(() => undefined);
+      }
       toast(t('remote.unauthorized'), 'error');
       dropTransport();
       opts.rerender();
@@ -116,6 +129,10 @@ export async function createRemote(opts: { rerender: () => void; transport?: unk
     // «Подключение к агенту…», сразу загрузил список, не дожидаясь 3с-полла.
     // Повторные online — это реконнект уже загруженного дашборда: там свой
     // поллинг восстанавливает данные, перерисовка только мигнула бы скелетоном.
+    if (status === 'online' && firstOnlineDone && transport) {
+      const current = transport;
+      void current.list().then(() => { if (transport === current) opts.rerender(); }).catch(() => undefined);
+    }
     if (status === 'online' && !firstOnlineDone) {
       firstOnlineDone = true;
       opts.rerender();
@@ -165,6 +182,12 @@ export async function createRemote(opts: { rerender: () => void; transport?: unk
       agent: { agentId: agent.agentId, edPub: agent.edPub },
       clientName,
       onLink,
+      onScope: (scope, changed) => {
+        if (!transport) return;
+        reconcileOfflineScope({ origin: location.origin, storageKey: transport.storageKey, access: scope ?? 'owner' });
+        if (scope) purgeRestoredLayout({ origin: location.origin, storageKey: transport.storageKey });
+        if (changed) queueMicrotask(opts.rerender);
+      },
     });
     activeAgentId = agent.agentId;
   };
@@ -227,6 +250,10 @@ export async function createRemote(opts: { rerender: () => void; transport?: unk
     pick.addEventListener('click', () => selectAgent(agent));
 
     const del = iconButton('trash', t('remote.removeAgent'), () => {
+      const source = { origin: location.origin, storageKey: `relay:${agent.agentId}:${b64(identity.edPub)}` };
+      purgeRestoredLayout(source);
+      purgeDraftSource(source);
+      void offlineStore.purgeSource(source).catch(() => undefined);
       void removeAgent(agent.agentId)
         .then(() => listAgents())
         .then((next) => {

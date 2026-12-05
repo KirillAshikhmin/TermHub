@@ -1,10 +1,14 @@
+import { VOICE_REQUEST_BYTES } from '@termhub/protocol/voice';
+import { createVoiceService, type VoiceHandler } from './voice-service.js';
+import { AUTOSAVE_LAYOUT_BYTES, type WorkbenchHandler } from './workbench-request.js';
 // HTTP/WS-сервер агента: REST под cookie-auth, раздача web-статики и upgrade
 // терминальных WS. Только node:http(s) + ws — без веб-фреймворков.
 
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
-import { X509Certificate } from 'node:crypto';
+import { X509Certificate, createHash } from 'node:crypto';
+import { VISUALIZATION_CSP } from '@termhub/protocol/visualization';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,10 +29,10 @@ import { runRepoAction } from './vcs.js';
 import type { VcsService } from './vcs.js';
 import { runGradleAction } from './gradle-action.js';
 import { issueCookie, checkCookie, LoginRateLimit } from './auth.js';
-import { sessionDetail, sessionFeed, sessionUsage } from './session-feed.js';
+import { sessionAsset, sessionDetail, sessionFeed, sessionUsage } from './session-feed.js';
 import { sessionCommands } from './agent-commands.js';
 import type { UsageReader } from './transcript-usage.js';
-import { feedPage, type DetailReader, type FeedReader } from './feed-request.js';
+import { feedPage, type AssetReader, type DetailReader, type FeedReader } from './feed-request.js';
 import { sessionAct, sessionLive } from './agent-live.js';
 import {
   actPage,
@@ -78,12 +82,12 @@ const DOWNLOAD_HEADERS: Record<string, string> = {
  *  через relay. Внешних источников у PWA нет вовсе, поэтому список закрытый. */
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; " +
+    "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; " +
     "style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; " +
     "font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
+  'Permissions-Policy': 'geolocation=(), microphone=(self), camera=()',
 };
 
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
@@ -197,8 +201,11 @@ export class AgentServer {
   private readonly usage: UsageReader;
   /** Чат: экран агента в сессии и действия в ней. Те же вызовы делает relay. */
   private readonly live: LiveReader;
+  private readonly voice: VoiceHandler;
+  private readonly workbench?: WorkbenchHandler;
   private readonly act: ActRunner;
   private readonly detail: DetailReader;
+  private readonly asset: AssetReader;
   private readonly commands: CommandsReader;
   /** Пересечение возможностей с последним клиентом, объявившимся по LAN (ADR 0018),
    *  и время обмена. Relay ведёт такой же счёт у себя (RelayLink.status), диагностика
@@ -233,8 +240,11 @@ export class AgentServer {
     usage?: UsageReader;
     /** Чат; по умолчанию — настоящая панель на сокете рабочих сессий. */
     live?: LiveReader;
+    voice?: VoiceHandler;
+    workbench?: WorkbenchHandler;
     act?: ActRunner;
     detail?: DetailReader;
+    asset?: AssetReader;
     commands?: CommandsReader;
     /** Приём картинок из буфера клиента; по умолчанию — каталог `~/.termhub/paste`. */
     pastes?: PasteStore;
@@ -242,6 +252,7 @@ export class AgentServer {
     this.config = opts.config;
     this.pastes = opts.pastes ?? new PasteStore();
     this.sessions = opts.sessions;
+    this.workbench = opts.workbench;
     this.files = opts.files;
     this.vcs = opts.vcs;
     this.onShare = opts.onShare;
@@ -250,6 +261,7 @@ export class AgentServer {
     this.push = opts.push;
     this.caffeinate = opts.caffeinate;
     this.socketName = opts.socketName;
+    this.voice = opts.voice ?? createVoiceService(this.socketName);
     this.staticDir = opts.staticDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'static');
     // Сокет передаём явно: по умолчанию лента (как resolve и SessionService) его не
     // подставляет и ушла бы на сокет tmux по умолчанию, где рабочих сессий нет.
@@ -259,6 +271,7 @@ export class AgentServer {
     this.act = opts.act ?? ((session, action) => sessionAct(session, action, { socketName: this.socketName }));
     this.detail =
       opts.detail ?? ((session, cursor) => sessionDetail(session, cursor, { socketName: this.socketName }));
+    this.asset = opts.asset ?? ((session, cursor, index, offset) => sessionAsset(session, cursor, index, offset, { socketName: this.socketName }));
     this.commands =
       opts.commands ?? ((session, verify) => sessionCommands(session, { socketName: this.socketName }, { verify }));
   }
@@ -355,6 +368,7 @@ export class AgentServer {
   }
 
   async close(): Promise<void> {
+    this.voice.close();
     for (const client of this.wss.clients) client.terminate();
     this.wss.close();
     if (!this.server) return;
@@ -438,6 +452,18 @@ export class AgentServer {
     if (method === 'POST' && pathname === '/api/capabilities') return this.capabilities(req, res);
     if (method === 'GET' && pathname === '/api/feed') return this.feedApi(res, url);
     if (method === 'GET' && pathname === '/api/live') return this.liveApi(res, url);
+    if (method === 'POST' && pathname === '/api/voice') {
+      const body = await this.readJson(req, res, VOICE_REQUEST_BYTES);
+      const owner = createHash('sha256').update(req.headers.cookie ?? '').digest('hex');
+      return this.sendJson(res, 200, await this.voice.handle(owner, body));
+    }
+    if (method === 'POST' && pathname === '/api/workbench') {
+      const body = await this.readJson(req, res, AUTOSAVE_LAYOUT_BYTES);
+      let result;
+      try { result = this.workbench ? await this.workbench(body) : { ok: false, reason: 'unavailable', detail: 'Workbench unavailable' }; }
+      catch { result = { ok: false, reason: 'storage', detail: 'Workbench operation failed' }; }
+      return this.sendJson(res, 200, result);
+    }
     if (method === 'POST' && pathname === '/api/act') return this.actApi(req, res);
     if (method === 'GET' && pathname === '/api/commands') return this.commandsApi(res, url);
     if (method === 'POST' && pathname === '/api/commands') return this.commandsVerifyApi(req, res);
@@ -511,6 +537,7 @@ export class AgentServer {
         // Признак «имя не вводили» — только булев true; старый клиент его не шлёт.
         autoName: body.autoName === true,
         createDir: body.createDir === true,
+        agentEvents: body.agentEvents === true,
       });
       // Фактическое имя: с autoName оно может отличаться от запрошенного (MyProject1).
       this.sendJson(res, 200, { ok: true, session: created.name });
@@ -585,9 +612,13 @@ export class AgentServer {
         around: q.get('around'),
         usage: q.get('usage'),
         detail: q.get('detail'),
+        asset: q.get('asset'),
+        index: q.get('index'),
+        offset: q.get('offset') ?? undefined,
       },
       this.usage,
       this.detail,
+      this.asset,
     );
     return this.sendJson(res, 200, result);
   }
@@ -879,8 +910,8 @@ export class AgentServer {
     }
   }
 
-  private async readJson(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown>> {
-    const buf = await readBody(req, res, BODY_LIMIT);
+  private async readJson(req: IncomingMessage, res: ServerResponse, limit = BODY_LIMIT): Promise<Record<string, unknown>> {
+    const buf = await readBody(req, res, limit);
     if (buf.length === 0) return {};
     let parsed: unknown;
     try {
@@ -889,7 +920,12 @@ export class AgentServer {
       throw new BadJsonError();
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new BadJsonError();
-    return parsed as Record<string, unknown>;
+    const body = parsed as Record<string, unknown>;
+    if (buf.length > BODY_LIMIT && body.action !== 'autosave-layout') {
+      this.sendJson(res, 413, { error: 'request body too large' });
+      throw new PayloadTooLargeError();
+    }
+    return body;
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -933,7 +969,9 @@ export class AgentServer {
     const relFromRoot = path.relative(this.staticDir, full).split(path.sep);
     const cache = relFromRoot[0] === 'assets' ? IMMUTABLE_CACHE : NO_CACHE;
     const data = fs.readFileSync(full);
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cache, 'Content-Length': data.length, ...SECURITY_HEADERS });
+    const headers = { ...SECURITY_HEADERS };
+    if (relFromRoot.join('/') === 'visualization.html') headers['Content-Security-Policy'] = VISUALIZATION_CSP;
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cache, 'Content-Length': data.length, ...headers });
     res.end(data);
   }
 

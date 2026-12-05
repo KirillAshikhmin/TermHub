@@ -1,0 +1,40 @@
+    System Design [2m(skill://plugin_connector_example/artifact-template-system-design)[0m, Team
+    Alignment [2m(skill://plugin_connector_example/artifact-template-team-alignment)[0m,
+    Three-Statement Forecast
+    [2m(skill://plugin_connector_example/artifact-template-three-statement-forecast)[0m, Maintain
+    page content [2m(skill://plugin_connector_example/maintain-space)[0m, Manage schedules for
+    this page [2m(skill://plugin_connector_example/manage-schedules)[0m, Organize pages
+    [2m(skill://plugin_connector_example/organize-space)[0m, Write and edit a page
+    [2m(skill://plugin_connector_example/write-page)[0m, Create pet
+    [2m(skill://plugin_connector_example/create-pet)[0m, Pets
+    [2m(skill://plugin_connector_example/pets)[0m, Update pet
+    [2m(skill://plugin_connector_example/update-pet)[0m, plugin-management
+    [2m(skill://plugin_connector_example/plugin-management)[0m, sites
+    [2m(skill://plugin_connector_example/sites)[0m, sites-remix
+    [2m(skill://plugin_connector_example/sites-remix)[0m, Visualize
+    [2m(skill://plugin_connector_example/visualize)[0m
+    • Resource templates: (none)
+
+[1m  • codex_tui[0m: [1mconnected[0;2m (12 tools)[0m
+    • Auth: Bearer token
+    • Tools: create_thread, create_worktree, fork_thread, get_worktree_creation_status, list_archived_threads,
+    list_threads, list_worktrees, read_thread, send_message_to_thread, set_thread_archived, set_thread_title,
+    wait_threads
+    • Resources: (none)
+    • Resource templates: (none)
+
+
+
+  [1mSelect Model and Effort[0m
+
+
+[1;7m› 1. GPT-6.2-Sol (current)  [0;7mFast, go-to model for coding and everyday work.[1m
+[0m  2. GPT-6.2-Astra          [2mOur most capable model for complex coding and professional work.[0m
+  3. GPT-6.1 Terra          [2mEfficient model that excels at visual understanding and computer use.[0m
+  4. GPT-6.1-Sol            [2mPrevious generation model for coding and everyday work.[0m
+  5. GPT-6-Astra            [2mPrevious generation model for complex coding and professional work.[0m
+  6. GPT-6-Sol              [2mLegacy model for coding and everyday work.[0m
+  7. GPT-6-Luna             [2mFast and affordable model for easier tasks.[0m
+  8. GPT-5.6-Luna           [2mLegacy fast model for simpler tasks.[0m
+
+  [1menter[0;2m select · [0;1mesc[0;2m back

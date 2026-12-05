@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./voice": {
+      "types": "./dist/voice.d.ts",
+      "default": "./dist/voice.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -31,6 +35,18 @@
     "./chat": {
       "types": "./dist/chat.d.ts",
       "default": "./dist/chat.js"
+    },
+    "./rich": {
+      "types": "./dist/rich.d.ts",
+      "default": "./dist/rich.js"
+    },
+    "./visualization": {
+      "types": "./dist/visualization.d.ts",
+      "default": "./dist/visualization.js"
+    },
+    "./workbench": {
+      "types": "./dist/workbench.d.ts",
+      "default": "./dist/workbench.js"
     },
     "./session-title": {
       "types": "./dist/session-title.d.ts",

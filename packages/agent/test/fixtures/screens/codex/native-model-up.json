@@ -1,0 +1,10 @@
+{
+  "agent": "codex",
+  "version": "0.172.0",
+  "cols": 120,
+  "rows": 40,
+  "alt": false,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c",
+  "measured": "2026-12-03"
+}

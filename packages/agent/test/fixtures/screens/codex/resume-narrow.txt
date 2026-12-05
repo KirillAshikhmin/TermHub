@@ -1,0 +1,24 @@
+ [1mResume a previous session[0m
+
+ Filter:[1;4m Cwd [0m [1m Active [0m Sort:[1m Updated [0m
+
+ Type to search
+
+    9m ago      Draft an implementation outline
+  [1;7m› [0;7m11d ago     [1mInvestigate a background worker      [0m
+    14d ago     Review a rendering change
+    14d ago     Update local service configuration
+    14d ago     Demo conversation
+    15d ago     Organize application tabs...
+    19d ago     Reconnect a test client
+    23d ago    Add a local connection code
+    26d ago    Demo conversation
+
+
+
+
+
+[2m─────────────────────────────────────────────[0m 2 / 9 · 100% [2m─
+[0m [1menter[0m resume   [1m⌃a[0m archive   [1mesc[0m exit   [1m⌃c[0m exit   [1mtab[0m focus
+ [1m⌃o[0m comfy   [1m⌃t[0m preview   [1m⌃e[0m exp   [1m↑/↓[0m browse
+

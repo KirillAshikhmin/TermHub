@@ -176,7 +176,7 @@ describe('resolve: панель Claude', () => {
         processTable: async () => [row(13432, localStart()), row(4360, localStart())],
       }),
     );
-    expect(res).toEqual({ ok: true, agent: 'claude', files: [CURRENT], complete: true, live: true });
+    expect(res).toEqual({ ok: true, agent: 'claude', files: [CURRENT], complete: true, live: true, resume: { provider: 'claude', id: SESSION_ID } });
   });
 
   it('запись про другую панель с тем же каталогом не подставляется', async () => {
@@ -368,7 +368,7 @@ describe('resolve: вся беседа — один файл (D01)', () => {
         },
       }),
     );
-    expect(res).toEqual({ ok: true, agent: 'claude', files: [CURRENT], complete: true, live: true });
+    expect(res).toEqual({ ok: true, agent: 'claude', files: [CURRENT], complete: true, live: true, resume: { provider: 'claude', id: SESSION_ID } });
     expect(touched).toEqual([CURRENT]);
     expect(touched).not.toContain(PREV);
   });
@@ -493,7 +493,7 @@ describe('resolve: панель Codex', () => {
           file === ROOT_FILE ? ROOT_META : file === NESTED_FILE ? NESTED_META : OUTSIDE_META,
       }),
     );
-    expect(res).toEqual({ ok: true, agent: 'codex', files: [ROOT_FILE], complete: true, live: true });
+    expect(res).toEqual({ ok: true, agent: 'codex', files: [ROOT_FILE], complete: true, live: true, resume: { provider: 'codex', id: '01a07307-c04e-7a62-8322-3fa3ce8122cb' } });
     expect(asked.sort()).toEqual([10608, 10632]);
   });
 
@@ -507,7 +507,7 @@ describe('resolve: панель Codex', () => {
         readHead: async () => FORKED_META,
       }),
     );
-    expect(res).toEqual({ ok: true, agent: 'codex', files: [ROOT_FILE], complete: false, live: true });
+    expect(res).toEqual({ ok: true, agent: 'codex', files: [ROOT_FILE], complete: false, live: true, resume: { provider: 'codex', id: '01a07307-c04e-7a62-8322-3fa3ce8122cb' } });
   });
 
   it('отрицательный ответ кэша протухает: оболочка сохраняет pid, когда в ней стартует агент', async () => {
@@ -704,7 +704,7 @@ describe('resolve: клиент подключён к фоновой сесси�
 
   it('клиент в панели называет сессию началом её идентификатора — отдаём её беседу', async () => {
     const res = await resolve(PANE, withClient('claude attach 353d6219'));
-    expect(res).toEqual({ ok: true, agent: 'claude', files: [BG_FILE], complete: true, live: true });
+    expect(res).toEqual({ ok: true, agent: 'claude', files: [BG_FILE], complete: true, live: true, resume: { provider: 'claude', id: BG_ID } });
   });
 
   it('фоновый агент завершился, а клиент остался — файл тот же, но не живой', async () => {

@@ -23,6 +23,11 @@ interface FetchEventLike {
   request: Request;
   respondWith(response: Response | Promise<Response>): void;
 }
+interface MessageEventLike extends WaitUntilEvent {
+  data: unknown;
+  source: { url?: string } | null;
+  ports: Array<{ postMessage(message: unknown): void }>;
+}
 interface WindowClientLike {
   url: string;
   focus(): Promise<unknown>;
@@ -35,6 +40,7 @@ interface SwScope {
   addEventListener(type: 'push', listener: (e: PushEventLike) => void): void;
   addEventListener(type: 'notificationclick', listener: (e: NotificationEventLike) => void): void;
   addEventListener(type: 'fetch', listener: (e: FetchEventLike) => void): void;
+  addEventListener(type: 'message', listener: (e: MessageEventLike) => void): void;
   location: { origin: string };
   navigator: { language: string };
   registration: {
@@ -59,7 +65,7 @@ const CHUNK_PROBE = '/__sw-chunked';
 // неудачный запрос ответом не считается — следующий файл спросит заново.
 let chunkedMode: Promise<boolean> | null = null;
 function isChunked(): Promise<boolean> {
-  chunkedMode ??= fetch(new URL('api/mode', sw.registration.scope).href, { cache: 'no-store' })
+  chunkedMode ??= fetchWithin(new URL('api/mode', sw.registration.scope).href, { cache: 'no-store' })
     .then((res) => (res.ok ? (res.json() as Promise<{ chunked?: unknown }>) : null))
     .then((info) => info?.chunked === true)
     .catch(() => {
@@ -94,6 +100,18 @@ sw.addEventListener('activate', (event) => {
       .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
       .then(() => sw.clients.claim()),
   );
+});
+
+sw.addEventListener('message', (event) => {
+  const message = event.data as { type?: unknown; urls?: unknown } | null;
+  if (message?.type !== 'termhub-prepare-offline' || !event.ports[0]) return;
+  event.waitUntil((async () => {
+    try {
+      if (!event.source?.url || new URL(event.source.url).origin !== sw.location.origin || !Array.isArray(message.urls) || message.urls.length > 64 || !message.urls.every((url) => typeof url === 'string')) throw new Error('shell-message');
+      await warmShell(message.urls as string[]);
+      event.ports[0]!.postMessage({ ok: true });
+    } catch { event.ports[0]!.postMessage({ ok: false }); }
+  })());
 });
 
 sw.addEventListener('fetch', (event) => {
@@ -169,14 +187,93 @@ sw.addEventListener('notificationclick', (event) => {
 async function networkFirst(request: Request): Promise<Response> {
   const cache = await caches.open(CACHE);
   try {
-    const response = await fetch(request);
+    const response = await fetchWithin(request);
+    if (response.status >= 500) {
+      const cached = (await cache.match(request)) ?? (await cache.match(new URL('index.html', sw.registration.scope).href));
+      if (cached) return cached;
+    }
     if (response.ok) await cache.put(request, response.clone());
     return response;
   } catch (error) {
-    const cached = (await cache.match(request)) ?? (await cache.match('./index.html'));
+    const cached = (await cache.match(request)) ?? (await cache.match(new URL('index.html', sw.registration.scope).href));
     if (cached) return cached;
     throw error;
   }
+}
+
+/** Потерянный TCP не должен держать offline navigation до системного таймаута. */
+async function fetchWithin(input: Request | string, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      fetch(input, { ...init, signal: controller.signal }),
+      new Promise<Response>((_resolve, reject) => {
+        timer = setTimeout(() => { controller.abort(); reject(new Error('shell-timeout')); }, 3500);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+function shellAsset(raw: string, base: string): string {
+  const url = new URL(raw, base), scope = new URL(sw.registration.scope);
+  if (url.origin !== scope.origin || url.username || url.password || url.hash || !/\.(?:js|css)$/.test(url.pathname) || !(url.pathname.startsWith(new URL('assets/', scope).pathname) || url.pathname === new URL('boot.js', scope).pathname)) throw new Error('shell-asset');
+  return url.href;
+}
+
+/** Только статические зависимости: PDF/Mermaid/крипта из dynamic import не нужны
+ * для текстового reader. Этот модуль остаётся эксклюзивным для classic SW. */
+function imports(source: string, url: string): string[] {
+  const result: string[] = [];
+  const pattern = new URL(url).pathname.endsWith('.css')
+    ? /@import\s+(?:url\(\s*)?["']([^"']+)["']/g
+    : /(?:^|[;\n])\s*(?:import|export)\s*(?:[^"'();]*?\s*from\s*)?["']([^"']+)["']/g;
+  for (const match of source.matchAll(pattern)) result.push(shellAsset(match[1]!, url));
+  return result;
+}
+
+async function warmShell(requested: string[]): Promise<void> {
+  const scope = sw.registration.scope;
+  const queue = requested.map((raw) => shellAsset(raw, scope));
+  const cache = await caches.open(CACHE);
+  const shellUrl = new URL('index.html', scope).href;
+  let response: Response;
+  try {
+    response = await fetchWithin(shellUrl);
+    if (response.status >= 500) throw new Error('shell-network');
+  } catch {
+    const cached = await cache.match(shellUrl);
+    if (!cached) throw new Error('shell-unavailable');
+    response = cached;
+  }
+  if (!response.ok) throw new Error('shell-unavailable');
+  const html = await response.clone().text();
+  // Обычный index и relay bootIndex: последний переносит пути в data-js/data-css.
+  for (const tag of html.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
+    const attrs = new Map([...tag[0].matchAll(/([\w-]+)\s*=\s*["']([^"']*)["']/g)].map((m) => [m[1]!.toLowerCase(), m[2]!]));
+    const src = attrs.get('src');
+    if (src) queue.push(shellAsset(src, shellUrl));
+    if (['stylesheet', 'modulepreload'].includes(attrs.get('rel') ?? '') && attrs.get('href')) queue.push(shellAsset(attrs.get('href')!, shellUrl));
+    for (const value of [attrs.get('data-js'), attrs.get('data-css')]) for (const raw of value?.split(/\s+/).filter(Boolean) ?? []) queue.push(shellAsset(raw, shellUrl));
+  }
+  if (!queue.some((url) => new URL(url).pathname.includes('/assets/') && new URL(url).pathname.endsWith('.js'))) throw new Error('shell-no-entry');
+  const seen = new Set<string>();
+  let total = 0;
+  for (let index = 0; index < queue.length; index++) {
+    const url = queue[index]!;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    if (seen.size > 128) throw new Error('shell-limit');
+    const asset = await cacheFirst(new Request(url));
+    if (!asset.ok) throw new Error('shell-missing');
+    const body = await asset.text(); total += body.length;
+    if (total > 16 * 1024 * 1024 || /^\s*<!doctype html/i.test(body)) throw new Error('shell-invalid');
+    queue.push(...imports(body, url));
+  }
+  // Корневой URL отдаёт тот же подготовленный index даже после первого посещения,
+  // когда главный документ ещё не проходил через fetch-handler этого worker.
+  await cache.put(scope, response.clone());
+  await cache.put(shellUrl, response);
 }
 
 /**

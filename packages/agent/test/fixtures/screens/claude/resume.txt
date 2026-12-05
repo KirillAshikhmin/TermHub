@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.329
+▝▜██████▀  Model · Plan
+ ▝▝   ▝▝   ~/projects/example
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search…                                                                                                                            │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+    example
+
+  ❯ Write a guide for an example application
+    1 day ago · demo · 2.1MB
+
+    Update the text spacing
+    3 days ago · demo · 1.5MB
+
+    Investigate a stalled download
+    4 days ago · demo · 7.3KB
+
+    Review an error report
+    5 days ago · demo · 6.7MB
+
+  Ctrl+A to show all projects · Ctrl+B to only show current branch · Space to preview · Ctrl+R to rename · Type to search · Enter to
+  resume · Esc to close

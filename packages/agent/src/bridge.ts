@@ -4,7 +4,7 @@
 // wireTerminalWs строит из неё обработчик терминальных WS для AgentServer.
 
 import { execFileSync } from 'node:child_process';
-import { findSessionId, SESSION_ID_FORMAT } from './tmux-session.js';
+import { findSessionId, isSessionEndedError, SESSION_ID_FORMAT } from './tmux-session.js';
 import type { WebSocket, RawData } from 'ws';
 import { encodeFrame, jsonFrame, frameJson, decodeFrame, FrameType } from '@termhub/protocol';
 import type { TerminalMode } from '@termhub/protocol';
@@ -383,6 +383,11 @@ export function wireTerminalWs(opts: {
             ptyPool: opts.ptyPool ?? defaultPtyPool,
           });
         } catch (err) {
+          if (isSessionEndedError(err)) {
+            send(jsonFrame(FrameType.Close, LAN_CHANNEL, { session }));
+            if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(1000);
+            return;
+          }
           console.error(`[bridge] attach failed for session ${session}:`, err);
           send(
             jsonFrame(FrameType.Error, LAN_CHANNEL, {

@@ -1,3 +1,5 @@
+import { createAutosaveController } from './autosave';
+import { applyRestoredWorkspace, readRestoredLayout } from './workbench-layout';
 // Точка входа: определяет режим (`GET /api/mode`) и роутит экраны. LAN — прямой
 // путь (login/dashboard/term через LanTransport). Relay — remote-режим грузится
 // лениво (динамический import('./remote')): вся крипто/relay-код в отдельном
@@ -7,6 +9,8 @@
 import './theme.css';
 
 import { api } from './api';
+import { mountOffline } from './offline';
+import { mountProjects } from './projects';
 import { ACTION_WAIT_MS, actionOfUrl, parseAction } from './app-actions';
 import type { AppAction } from './app-actions';
 import { negotiateCaps, whenCap } from './capabilities';
@@ -14,7 +18,7 @@ import { mountDashboard, mountLogin, openCreateModal } from './dashboard';
 import { resetDocumentTitle } from './document-title';
 import { mountDiag } from './diag';
 import { mountFiles } from './files';
-import { getLang, onLangChange } from './i18n';
+import { getLang, onLangChange, t } from './i18n';
 import type { RemoteController, RemoteRoute } from './remote';
 import { initAudioUnlock, playBell } from './sound';
 import { shouldRegisterSw } from './sw-register';
@@ -30,12 +34,15 @@ import { dismissOverlays } from './ui';
 import { mountWorkspace, routeWorkspace } from './workspace';
 import type { WorkspaceHandle } from './workspace';
 
+const autosave = createAutosaveController();
 let cleanup: (() => void) | null = null;
 let lanTransport: Transport | null = null;
 let remote: RemoteController | null = null;
 // Живое рабочее пространство сессии (терминал/проводник/репо); переиспользуется, пока
 // не сменилась сессия/транспорт — тогда пере-монтируется.
 let workspace: WorkspaceHandle | null = null;
+let workspaceAccess = '';
+const confirmingScopes = new WeakSet<Transport>();
 
 // Действие из меню иконки приложения (`#/do/<действие>`): ждёт экрана, на котором его можно
 // выполнить, но недолго — окно, всплывшее через минуту после просьбы, уже некстати.
@@ -66,7 +73,7 @@ function runPending(): void {
   }
   const route = parseRoute().name;
   const transport = remote ? remote.activeTransport() : lanTransport;
-  if (!transport || route === 'login' || route === 'pair') return;
+  if (!transport || route === 'login' || route === 'pair' || route === 'offline') return;
   pending = null;
   if (action === 'new') openCreateModal(transport);
   else void whenCap('usage', transport).then((can) => can && openUsage(transport));
@@ -80,6 +87,10 @@ function appRoot(): HTMLElement {
 
 function parseRoute(): RemoteRoute {
   const hash = location.hash || '#/';
+  if (hash === '#/offline') return { name: 'offline' };
+  if (hash === '#/projects') return { name: 'projects' };
+  const project = /^#\/project\/([^/]+)$/.exec(hash);
+  if (project) { try { return { name: 'project', projectId: decodeURIComponent(project[1]!) }; } catch { return { name: 'projects' }; } }
   if (hash.startsWith('#/login')) return { name: 'login' };
   if (hash.startsWith('#/pair')) return { name: 'pair' };
   if (hash.startsWith('#/files')) return { name: 'files' };
@@ -140,24 +151,59 @@ function renderScreen(): void {
   const root = appRoot();
   const route = parseRoute();
   const transport = remote ? remote.activeTransport() : lanTransport;
+  const sessionRoute = routeWorkspace(route);
+  const view = sessionRoute?.tab === 'feed' ? 'chat' : sessionRoute?.tab;
+  autosave.select(['offline','login','pair'].includes(route.name) ? null : transport,
+    sessionRoute && view && view !== 'gradle' ? { active: sessionRoute.session, views: { [sessionRoute.session]: view } } : undefined);
+  if (route.name === 'offline' || (!remote && !lanTransport)) {
+    workspace?.teardown(); workspace = null; cleanup?.(); cleanup = null;
+    resetDocumentTitle();
+    if (route.name === 'offline') cleanup = mountOffline(root);
+    else {
+      const link = document.createElement('a'); link.href = '#/offline'; link.textContent = t('offline.title');
+      const hint = document.createElement('p'); hint.textContent = t('offline.loading');
+      root.replaceChildren(hint, link);
+      void ensureConnection();
+    }
+    return;
+  }
+  if (transport?.mode === 'relay' && !transport.clientScopeConfirmed) {
+    workspace?.teardown(); workspace = null; cleanup?.(); cleanup = null;
+    const hint = document.createElement('p'); hint.textContent = t('offline.loading');
+    const saved = document.createElement('a'); saved.href = '#/offline'; saved.textContent = t('offline.title');
+    root.replaceChildren(hint, saved);
+    if (transport.isStreaming && !confirmingScopes.has(transport)) {
+      confirmingScopes.add(transport);
+      void transport.list().then(() => { if (remote?.activeTransport() === transport) render(); }).catch(() => {
+        if (root.contains(hint)) {
+          hint.textContent = t('offline.error');
+          const retry = document.createElement('button'); retry.textContent = t('chat.composer.retry'); retry.onclick = render; root.append(retry);
+        }
+      }).finally(() => confirmingScopes.delete(transport));
+    }
+    return;
+  }
   // Объявление возможностей (ADR 0018) в LAN: обмен один на транспорт, но не на
   // экране входа — незалогиненному агент отвечает 401, а это про вход, не про
   // умения агента. Любой другой экран означает живую cookie (или только что
   // выполненный вход), и там обмен уместен. В relay его ведёт remote.ts по online.
   if (!remote && transport && route.name !== 'login') void negotiateCaps(transport);
-  const wsRoute = routeWorkspace(route);
+  const wsRoute = sessionRoute;
 
   // Session-scoped роут при живом транспорте → рабочее пространство: вкладки живут,
   // переключение = показ/скрытие (терминал и его WS/compose не пересоздаются).
   if (wsRoute && transport) {
-    if (workspace && workspace.session === wsRoute.session && workspace.transport === transport) {
+    if (workspace && workspace.session === wsRoute.session && workspace.transport === transport && workspaceAccess === JSON.stringify(transport.clientScope ?? null)) {
       workspace.show(wsRoute.tab);
       return;
     }
     workspace?.teardown();
     cleanup?.();
     cleanup = null;
-    workspace = mountWorkspace(root, wsRoute.session, transport);
+    workspaceAccess = JSON.stringify(transport.clientScope ?? null);
+    const savedView = readRestoredLayout(transport)?.views[wsRoute.session];
+    const initialView = savedView && wsRoute.tab === 'term' ? 'term' : savedView === 'chat' && wsRoute.tab === 'feed' ? 'chat' : undefined;
+    workspace = mountWorkspace(root, wsRoute.session, transport, { initialView });
     workspace.show(wsRoute.tab);
     return;
   }
@@ -176,7 +222,11 @@ function renderScreen(): void {
       location.replace(termHash(route.sessions[0]!));
       return;
     }
-    cleanup = mountSplit(root, route.sessions, transport);
+    cleanup = mountSplit(root, route.sessions, transport, { ...readRestoredLayout(transport, route.sessions), onSelection: (selection) => autosave.select(transport, selection) });
+    return;
+  }
+  if ((route.name === 'projects' || route.name === 'project') && transport) {
+    cleanup = mountProjects(root, transport, { projectId: route.name === 'project' ? route.projectId : undefined, onRestore: (restore) => applyRestoredWorkspace(restore, transport) });
     return;
   }
   // Диагностика — отдельная страница (LAN-режим; в relay покажет подсказку).
@@ -189,10 +239,10 @@ function renderScreen(): void {
     cleanup = remote.render(root, route);
     return;
   }
-  const t = lanTransport!;
+  const lan = lanTransport!;
   if (route.name === 'login') cleanup = mountLogin(root);
-  else if (route.name === 'files') cleanup = mountFiles(root, t);
-  else cleanup = mountDashboard(root, t);
+  else if (route.name === 'files') cleanup = mountFiles(root, lan);
+  else cleanup = mountDashboard(root, lan);
 }
 
 /** Запуск из меню иконки при уже открытом окне (`launch_handler: focus-existing`): страница
@@ -215,31 +265,41 @@ function watchLaunches(): void {
 
 const initialHref = location.href;
 
-async function boot(): Promise<void> {
-  document.documentElement.lang = getLang();
-  initTheme();
-  initTermPrefs();
-  initAudioUnlock();
-
+let connecting: Promise<void> | null = null;
+function ensureConnection(): Promise<void> {
+  if (connecting) return connecting;
+  connecting = (async () => {
   let mode: 'lan' | 'relay' = 'lan';
   let relayTransport: unknown;
   try {
-    const info = await api.mode();
+    const info = await Promise.race([api.mode(), new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('mode timeout')), 5000))]);
     mode = info.mode;
     relayTransport = info.transport;
+    try { localStorage.setItem('termhub.lastMode', mode); } catch {}
   } catch {
-    // /api/mode недоступен — работаем как LAN (экран входа сам покажет ошибку сети).
+    try { if (localStorage.getItem('termhub.lastMode') === 'relay') mode = 'relay'; } catch {}
   }
 
   if (mode === 'relay') {
+    if (parseRoute().name === 'offline') return;
     const { createRemote } = await import('./remote');
     remote = await createRemote({ rerender: render, transport: relayTransport });
   } else {
     lanTransport = new LanTransport();
   }
 
-  // Роутер подключаем только после инициализации транспорта — до этого render()
-  // не должен запускаться (иначе lanTransport ещё null).
+    render();
+  })().finally(() => { connecting = null; });
+  return connecting;
+}
+
+async function boot(): Promise<void> {
+  document.documentElement.lang = getLang();
+  initTheme();
+  initTermPrefs();
+  initAudioUnlock();
+
+  // Офлайн-экран доступен сразу, даже если проверка режима сети зависла.
   if (!takeAction()) screenHash = location.hash || '#/';
   window.addEventListener('hashchange', () => {
     // Просьба о действии экран не меняет: адрес уже возвращён, осталось её выполнить.

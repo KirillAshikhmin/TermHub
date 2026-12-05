@@ -7,12 +7,14 @@
 import type { FeedResult } from './session-feed.js';
 import type { DetailResult, FeedOptions } from './transcript-feed.js';
 import type { UsageReader, UsageResult } from './transcript-usage.js';
+import type { AssetChunkResult } from '@termhub/protocol/rich';
 
 /** Лента сессии: имя сессии → страница беседы её агента. */
 export type FeedReader = (session: string, opts: FeedOptions) => Promise<FeedResult>;
 
 /** Подробности действия: сессия и курсор записи → команда с выводом либо diff. */
 export type DetailReader = (session: string, cursor: string) => Promise<DetailResult>;
+export type AssetReader = (session: string, cursor: string, index: number, offset: number) => Promise<AssetChunkResult>;
 
 /** Имя сессии из запроса. Не строка — пустое имя: отказ выдаст сама лента, её же
  *  словами. Гостю это имя и сверяют с расшаренной сессией — до всякого чтения. */
@@ -27,15 +29,23 @@ export async function feedPage(
   raw: Record<string, unknown>,
   usage?: UsageReader,
   detail?: DetailReader,
-): Promise<FeedResult | UsageResult | DetailResult> {
+  asset?: AssetReader,
+): Promise<FeedResult | UsageResult | DetailResult | AssetChunkResult> {
   try {
     // Расход едет тем же запросом, что и лента (ADR 0033): флаг `usage` меняет тело
     // ответа, а адресация, права гостя и очередь на транспорте остаются лентовыми.
-    if (usage && usageFlag(raw.usage)) return await usage(feedSession(raw));
+    if (usageFlag(raw.usage)) return usage ? await usage(feedSession(raw)) : unavailable();
     // Подробности действия — тоже тем же запросом: поле `detail` с курсором записи меняет
     // тело ответа, а адресация, права гостя и очередь остаются лентовыми.
     const wanted = cursorValue(raw.detail);
-    if (detail && wanted !== undefined) return await detail(feedSession(raw), wanted);
+    if (wanted !== undefined) return detail ? await detail(feedSession(raw), wanted) : unavailable();
+    const assetCursor = cursorValue(raw.asset);
+    if (assetCursor !== undefined) {
+      const index = integer(raw.index);
+      const offset = raw.offset === undefined ? 0 : integer(raw.offset);
+      if (index === undefined || offset === undefined) return { ok: false, reason: 'invalid-request', detail: 'invalid asset index or offset' };
+      return asset ? await asset(feedSession(raw), assetCursor, index, offset) : unavailable();
+    }
     return await read(feedSession(raw), {
       limit: limitValue(raw.limit),
       before: cursorValue(raw.before),
@@ -47,11 +57,19 @@ export async function feedPage(
   }
 }
 
-/** Просит ли запрос подробности действия (вывод команды, содержимое правки), а не страницу
- *  ленты — тем же правилом, каким его читает `feedPage`. По нему мост relay решает, хватает
- *  ли гостю прав: подробности требуют права `files`. */
+/** Требует ли выбранная операция права `files`: вывод действия или байты вложения.
+ *  Старшинство совпадает с `feedPage`, в том числе при конфликтующих флагах. */
 export function wantsDetail(raw: Record<string, unknown>): boolean {
-  return !usageFlag(raw.usage) && cursorValue(raw.detail) !== undefined;
+  return !usageFlag(raw.usage) && (cursorValue(raw.detail) !== undefined || cursorValue(raw.asset) !== undefined);
+}
+
+function unavailable(): { ok: false; reason: 'unknown-format'; detail: string } {
+  return { ok: false, reason: 'unknown-format', detail: 'requested feed operation is unavailable' };
+}
+function integer(value: unknown): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 /** Флаг расхода: `true` из кадра, `1`/`true` из query-строки; пусто — флага нет. */

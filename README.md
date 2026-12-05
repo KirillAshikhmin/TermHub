@@ -30,6 +30,30 @@ console work.
   pull/push, branches (switch/create/delete).
 - **Session workspace** — Terminal / Files / Repository of one session are live at the
   same time; switching tabs never tears down the terminal or loses state.
+- **Projects and tasks** — a project directory, goal, Git branch, sessions and launch presets;
+  task review compares against the working tree at task start, with diff comments and explicit delivery to an agent.
+- **Saved workspaces** — ordered sessions, active view and split panes, with restore preview,
+  exact Claude/Codex conversation resume where available, and per-session recovery results.
+- **Recovery after a power loss** — the agent saves up to 256 live sessions at startup, on
+  creation, rename and close, and checks for other changes every 15 seconds, even with the browser closed.
+  The active owner window also saves tab order, views and split panes. After a reboot, choose
+  **Restore all** on the dashboard or open **Projects** to inspect the checkpoint. Successful
+  sessions can be opened immediately, and failed entries remain available to retry. Shells reopen
+  in their saved directories. Claude and Codex resume their saved conversation when an ID is
+  available. Use the preview to allow a fresh agent session, including OpenCode. An unrecognized
+  foreground program reopens as a shell with a warning. Each saved tmux session uses its active pane
+  and a directory under the configured roots. Process memory, terminal output and unsaved input are outside the checkpoint.
+- **Offline conversations** — explicitly save a loaded text window for offline reading from
+  the menu. Copies and drafts are scoped to the server/device; uncertain sends survive reload and require an explicit retry.
+- **Agent activity** — Codex transcript lifecycle events and opt-in Claude hooks for individual
+  launches supplement the screen. Queue actions require the same complete queue fingerprint.
+- **Resume from chat** — `/resume` opens a conversation picker for Codex and Claude, with
+  search, navigation and cancellation. Selecting a conversation loads its latest history;
+  uncertain messages from the previous conversation remain available for explicit draft recovery.
+- **Native command menus** — the chat's Commands menu opens model/effort, permissions,
+  new conversation, fork, status, agents/tasks and MCP; Claude also has usage, context and
+  rewind. Exact slash commands work too. Select a row, then use the menu's explicit action;
+  unrecognized CLI screens remain accessible in the terminal.
 - **PWA** — installs to the home screen, runs like an app; ru/en theme.
 - **Notifications** — sound, local Notifications and Web Push (when the tab is closed).
 - **Remote access** through your own relay: an outbound E2E connection, zero-knowledge relay.

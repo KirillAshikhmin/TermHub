@@ -1,0 +1,40 @@
+
+  >_ [1mOpenAI Codex[0;2m (v0.172.0)[0m
+     [2m/tmp/codex-native/project[0m
+
+  [1mTip:[0m Use the [1mdesktop app[0m. Run codex app to open it. It installs automatically if needed.
+
+
+  [1mSelect Model and Effort[0m
+
+
+  1. GPT-6.2-Sol (current)  [2mFast, go-to model for coding and everyday work.[0m
+[1;7m› 2. GPT-6.2-Astra          [0;7mOur most capable model for complex coding and professional work.[1m
+[0m  3. GPT-6.1 Terra          [2mEfficient model that excels at visual understanding and computer use.[0m
+  4. GPT-6.1-Sol            [2mPrevious generation model for coding and everyday work.[0m
+  5. GPT-6-Astra            [2mPrevious generation model for complex coding and professional work.[0m
+  6. GPT-6-Sol              [2mLegacy model for coding and everyday work.[0m
+  7. GPT-6-Luna             [2mFast and affordable model for easier tasks.[0m
+  8. GPT-5.6-Luna           [2mLegacy fast model for simpler tasks.[0m
+
+  [1menter[0;2m select · [0;1mesc[0;2m back
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

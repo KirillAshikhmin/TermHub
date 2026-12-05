@@ -64,6 +64,15 @@ beforeEach(() => {
 });
 
 describe('вход в сессию', () => {
+  it('restored terminal view bypasses automatic chat preference without changing global session preferences', async () => {
+    const root = document.createElement('div'); document.body.replaceChildren(root);
+    const ws = mountWorkspace(root, 'work', transportOf('claude', ['feed', 'chat']), { initialView: 'term' });
+    ws.show('term'); await settle();
+    expect(location.hash).toBe('');
+    expect(spies.term).toHaveBeenCalledOnce();
+    expect(localStorage.getItem('termhub.sessionView')).toBeNull();
+    ws.teardown();
+  });
   it('сессия с Claude открывается чатом: терминал не монтируется, адрес — #/sfeed', async () => {
     const ws = open('claude');
     ws.show('term');

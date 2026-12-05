@@ -1,0 +1,45 @@
+ [1mResume a previous session[0m
+
+ Filter: [1;4m Cwd [0m All    Status: [1m Active [0m Archived    Sort: [1m Updated [0m Created
+
+ Search: example-missing
+
+  [3mNo results for your search[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[2m─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m 0 / 0 · 100% [2m─
+[0m [1menter[0m resume   [1mesc[0m clear search   [1m⌃c[0m exit   [1mtab[0m focus sort/filter   [1m←/→[0m change option
+ [1m⌃o[0m comfortable view   [1m⌃t[0m transcript   [1m⌃e[0m expand   [1m↑/↓[0m browse
+

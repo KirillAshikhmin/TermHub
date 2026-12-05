@@ -42,19 +42,63 @@ const HAS_SCHEME = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
 /** Рисовать ли `[название](локальный/путь)` названием: включает только чат, на время
  *  одного (синхронного) прохода. */
 let localLinks = false;
+let codeHighlight = true;
+let noteSerial = 0;
+let references = new Map<string, string>();
+let notes = new Map<string, { text: string; id: string; used: boolean }>();
+
+function definitions(text: string): string[] {
+  let fence = '';
+  const lines = text.split('\n');
+  return lines.map((line, i) => {
+    const f = FENCE.exec(line);
+    if (f) { if (!fence) fence = f[1]![0]!; else if (f[1]![0] === fence) fence = ''; return line; }
+    if (fence) return line;
+    const m = /^ {0,3}\[([^\]]{1,256})\]:\s*(.*)$/.exec(line);
+    if (!m) return line;
+    if (m[1]!.startsWith('^')) {
+      let body = m[2]!;
+      for (let j = i + 1; j < lines.length && /^(?: {4}|\t)/.test(lines[j]!); j++) {
+        body += '\n' + lines[j]!.replace(/^(?: {4}|\t)/, ''); lines[j] = '';
+      }
+      notes.set(m[1]!, { text: body, id: `th-note-${noteSerial}-${notes.size}`, used: false });
+    } else {
+      const url = /^<?([^\s>]+)>?(?:\s+["'].*)?$/.exec(m[2]!);
+      if (!url || !SAFE_SCHEME.test(url[1]!)) return line;
+      references.set(m[1]!.toLowerCase(), url[1]!);
+    }
+    return '';
+  });
+}
 
 /** Рисует markdown-текст узлами DOM. Единственный вход модуля. `localLinks` — ссылка с
  *  локальным путём становится названием в `span.th-md__pathlink[data-path]` (без href:
  *  куда вести и вести ли вообще, решает чат по правилам пути файла); без флага такая
  *  ссылка остаётся текстом, как и любой адрес с неразрешённой схемой. */
-export function renderMarkdown(text: string, opts: { localLinks?: boolean } = {}): DocumentFragment {
+export function renderMarkdown(text: string, opts: { localLinks?: boolean; highlight?: boolean } = {}): DocumentFragment {
   const frag = document.createDocumentFragment();
   const was = localLinks;
+  const oldHighlight = codeHighlight;
+  const oldRefs = references, oldNotes = notes;
+  references = new Map(); notes = new Map(); noteSerial++;
   localLinks = opts.localLinks === true;
+  codeHighlight = opts.highlight !== false;
   try {
-    for (const node of blocks(text.split('\n'))) frag.append(node);
+    for (const node of blocks(definitions(text))) frag.append(node);
+    const used = [...notes.values()].filter((note) => note.used);
+    if (used.length) {
+      const list = el('ol'); list.className = 'th-md__footnotes';
+      for (const note of used) {
+        const li = el('li'); li.id = note.id;
+        for (const node of blocks(note.text.split('\n'))) li.append(node);
+        list.append(li);
+      }
+      frag.append(list);
+    }
   } finally {
     localLinks = was;
+    codeHighlight = oldHighlight;
+    references = oldRefs; notes = oldNotes;
   }
   return frag;
 }
@@ -167,7 +211,7 @@ function codeBlock(code: string, lang: string): HTMLElement {
   codeEl.className = lang ? `th-md__code language-${lang.toLowerCase().replace(/[^a-z0-9+#-]/g, '')}` : 'th-md__code';
   codeEl.textContent = code;
   pre.append(codeEl);
-  if (lang) void highlightCode(codeEl, code, lang);
+  if (codeHighlight && lang && lang.toLowerCase() !== 'mermaid') void highlightCode(codeEl, code, lang);
   return pre;
 }
 
@@ -178,6 +222,9 @@ function codeBlock(code: string, lang: string): HTMLElement {
 export async function highlightCode(codeEl: HTMLElement, code: string, lang: string): Promise<void> {
   try {
     const { default: hljs } = await import('./highlight');
+    // Чат мог восстановить литеральный маркер в коде, пока загружалась подсветка.
+    // Поздний результат не должен перезаписывать уже изменённый текст.
+    if (codeEl.textContent !== code) return;
     if (!hljs.getLanguage(lang)) return;
     const html = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
     const tree = hljsNodes(html);
@@ -305,6 +352,11 @@ function listAt(lines: string[], start: number): { el: HTMLElement; next: number
     if (!m || width(m[1]!) !== indent || (m[3] !== undefined) !== ordered) break;
     const item = itemAt(lines, i, m);
     const li = el('li');
+    const task = /^\[([ xX])\]\s+/.exec(item.text);
+    if (task) {
+      const check = el('input'); check.type = 'checkbox'; check.checked = task[1] !== ' '; check.disabled = true;
+      li.className = 'th-md__task'; li.append(check); item.text = item.text.slice(task[0].length);
+    }
     const inner = blocks(item.text.split('\n'));
     // Пункт из одного абзаца показываем без <p>: столбик из абзацев в списке
     // расползается зазорами, а пункт — одна строка, а не статья.
@@ -378,6 +430,18 @@ function inline(parent: ParentNode, text: string): void {
     }
 
     if (ch === '[' || (ch === '!' && text[i + 1] === '[')) {
+      const ref = /^\[([^\]]+)\](?:\[([^\]]*)\])?/.exec(text.slice(i));
+      if (ch === '[' && ref && text[i + ref[0].length] !== '(') {
+        const note = notes.get(ref[1]!);
+        const url = references.get((ref[2] || ref[1]!).toLowerCase());
+        if (note && ref[2] === undefined) {
+          flush(); note.used = true;
+          const a = el('a'); a.className = 'th-md__footnote-ref'; a.href = `#${note.id}`; a.textContent = ref[1]!.slice(1);
+          a.onclick = (event) => { event.preventDefault(); document.getElementById(note.id)?.scrollIntoView({ block: 'nearest' }); };
+          parent.append(a); i += ref[0].length; continue;
+        }
+        if (url) { flush(); parent.append(anchor(url, ref[1]!)); i += ref[0].length; continue; }
+      }
       const link = linkAt(text, i);
       if (link) {
         flush();

@@ -72,6 +72,10 @@ export enum FrameType {
    *  ответ `{id, ...CommandsResult}`. */
   Commands = 52,
   CommandsResult = 53,
+  Workbench = 54,
+  WorkbenchResult = 55,
+  Voice = 56,
+  VoiceResult = 57,
 }
 
 /** Каким способом агент подключён к tmux-сессии: control mode (`tmux -CC`) или

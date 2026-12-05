@@ -12,6 +12,15 @@ import { agentInfo, sessionAct, sessionLive, type LiveSources } from '../src/age
 import { profileOf } from '../src/agent-profiles.js';
 import { readScreen } from '../src/agent-screen.js';
 import type { TranscriptResult } from '../src/agent-transcript.js';
+import { findSessionId } from '../src/tmux-session.js';
+
+describe('закрытая tmux-сессия', () => {
+  it('live и act возвращают session-ended, а не ошибку чтения', async () => {
+    const sources = { capture: async (): Promise<never> => { findSessionId('$2\tother\n', 'work'); throw new Error('unreachable'); } };
+    expect(await sessionLive('work', sources)).toMatchObject({ ok: false, reason: 'session-ended' });
+    expect(await sessionAct('work', { kind: 'prompt', text: '/exit' }, sources)).toMatchObject({ ok: false, reason: 'session-ended' });
+  });
+});
 
 const ROOT = new URL('./fixtures/screens/', import.meta.url).pathname;
 
@@ -67,6 +76,7 @@ function fake(
       return over.found ?? { ok: true, agent, files: ['/nowhere/talk.jsonl'], complete: true, live: true };
     },
     version: over.version ?? (async () => ({ version: agent === 'claude' ? '2.1.322' : '0.167.0', model: 'Fable 5.2' })),
+    activity: over.activity ?? (async () => undefined),
     sleep: async () => undefined,
     ...(over.now ? { now: over.now } : {}),
   };
@@ -87,7 +97,83 @@ function screenOf(result: Awaited<ReturnType<typeof sessionAct>>): ScreenState {
   return result.screen;
 }
 
+/** Клиент получает отпечаток именно наблюдаемого снимка, до следующего действия. */
+async function seenQueue(f: Fake): Promise<string> {
+  const live = await sessionLive('work', f.src);
+  if (!live.ok) throw new Error(live.detail);
+  expect(live.screen.queueStamp).toMatch(/^[0-9a-f]{64}$/);
+  return live.screen.queueStamp!;
+}
+
+describe('очередь связана с точным снимком, агентом и панелью', () => {
+  it('равное число сообщений с другим текстом — stale до первой клавиши', async () => {
+    for (const kind of ['unqueue', 'send-now'] as const) {
+      const f = fake('claude', 'queued-two');
+      const stamp = await seenQueue(f);
+      const capture = f.src.capture!;
+      f.src.capture = async (session) => {
+        const snap = await capture(session);
+        return { ...snap, lines: snap.lines.map((line) => line.replace('beta-two', 'different')) };
+      };
+      expect(await act(f, { kind, queued: 2, stamp })).toMatchObject({ ok: false, reason: 'stale' });
+      expect(f.sent).toEqual([]);
+    }
+  });
+
+  it('старый клиент без отпечатка получает stale до первой клавиши', async () => {
+    for (const kind of ['unqueue', 'send-now'] as const) {
+      const f = fake('claude', 'queued-two');
+      expect(await act(f, { kind, queued: 2 })).toMatchObject({ ok: false, reason: 'stale' });
+      expect(f.sent).toEqual([]);
+    }
+  });
+
+  it('тот же текст в другой панели, сессии, сокете или у другого провайдера не принимает отпечаток', async () => {
+    const original = fake('claude', 'queued-two');
+    const stamp = await seenQueue(original);
+    for (const change of ['pane', 'session', 'socket', 'provider', 'transcript'] as const) {
+      const f = fake(change === 'provider' ? 'codex' : 'claude', change === 'provider' ? 'queue-edit-two' : 'queued-two');
+      if (change === 'pane') {
+        const capture = f.src.capture!;
+        f.src.capture = async (session) => ({ ...await capture(session), pane: 'work:@1.%2' });
+      }
+      if (change === 'socket') f.src.socketName = 'another-server';
+      if (change === 'transcript') f.src.resolve = async () => ({ ok: true, agent: 'claude', files: ['/nowhere/new-talk.jsonl'], complete: true, live: true });
+      const result = await sessionAct(change === 'session' ? 'another' : 'work', { kind: 'unqueue', stamp, queued: 2 }, f.src);
+      expect(result, change).toMatchObject({ ok: false, reason: 'stale' });
+      expect(f.sent, change).toEqual([]);
+    }
+  });
+
+  it('Act отдаёт свежий отпечаток оставшейся очереди, совпадающий со следующим Live', async () => {
+    const f = fake('codex', 'queue-edit-two', (sent) =>
+      sent === '\x1b[1;2D' ? 'queue-returned' : sent === '\x15' ? 'queued-followup' : undefined,
+    );
+    const stamp = await seenQueue(f);
+    const result = await act(f, { kind: 'unqueue', stamp, queued: 2 });
+    expect(result).toMatchObject({ ok: true });
+    const after = screenOf(result).queueStamp;
+    expect(after).toMatch(/^[0-9a-f]{64}$/);
+    expect(after).not.toBe(stamp);
+    expect(after).toBe(await seenQueue(f));
+  });
+});
+
 describe('sessionLive — что на экране агента', () => {
+  it('структурированное состояние привязано к найденному файлу и не подменяет вопрос или право отправки', async () => {
+    const activity = { kind: 'idle', source: 'codex-transcript', at: 1, observedAt: 2, turn: 'turn' } as const;
+    const read = vi.fn(async () => activity);
+    const f = fake('codex', 'permission', undefined, { activity: read });
+    const live = await sessionLive('work', { ...f.src, socketName: 'isolated', home: '/fixture-home' });
+    expect(live).toMatchObject({ ok: true, activity, screen: { kind: 'permission' } });
+    expect(read).toHaveBeenCalledWith({ agent: 'codex', session: 'work', pane: PANE, file: '/nowhere/talk.jsonl', socketName: 'isolated', home: '/fixture-home' });
+    expect(await act(f, { kind: 'prompt', text: 'must not send' })).toMatchObject({ ok: false, reason: 'stale' });
+    expect(f.sent).toEqual([]);
+    // Отказ дополнительного наблюдателя не скрывает достоверный экран.
+    f.src.activity = async () => { throw new Error('unavailable'); };
+    expect(await sessionLive('work', f.src)).toMatchObject({ ok: true, screen: { kind: 'permission' } });
+  });
+
   it('отдаёт агента, версию, проверенность, модель, экран и списки режимов и моделей', async () => {
     const f = fake('claude', 'idle-plan');
     expect(await sessionLive('work', f.src)).toEqual({
@@ -97,6 +183,7 @@ describe('sessionLive — что на экране агента', () => {
       tested: true,
       model: 'Fable 5.2',
       screen: { kind: 'idle', mode: 'plan', input: '', agentCount: 2 },
+      nativeCommands: ['model', 'permissions', 'new', 'fork', 'status', 'usage', 'context', 'tasks', 'rewind', 'mcp'],
       modes: [
         { id: 'manual', label: 'Manual' },
         { id: 'accept', label: 'Accept edits' },
@@ -181,6 +268,23 @@ describe('sessionLive — что на экране агента', () => {
 });
 
 describe('agentInfo — версия и модель из транскрипта', () => {
+  it('sees a confirmed /model change before the first reply from that model', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'termhub-model-'));
+    try {
+      const file = path.join(dir, 'chat.jsonl');
+      const command = { type: 'user', uuid: 'pick', message: { content: '<command-name>/model</command-name>' } };
+      const result = { type: 'user', parentUuid: 'pick', message: { content: '<local-command-stdout>Set model to `deepseek-flash[1m]` for this session only</local-command-stdout>' } };
+      const initial = { type: 'assistant', version: '2.1.332', message: { model: 'claude-sonnet-5-5' } };
+      for (const [entries, model] of [
+        [[initial, result], 'Sonnet 5.5'],
+        [[initial, command, result], 'deepseek-flash[1m]'],
+        [[initial, command, result, initial], 'Sonnet 5.5'],
+      ] as const) {
+        writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join('\n'));
+        expect((await agentInfo('claude', file, 'node')).model).toBe(model);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('Claude: версия и модель последнего ответа; Codex: версия из session_meta, модель из turn_context', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'termhub-live-'));
     try {
@@ -234,6 +338,14 @@ describe('sessionAct — запрос', () => {
     const result = await act(f, { kind: 'prompt', text: 'первая\nвторая\n' });
     expect(f.sent).toEqual(['paste:первая\nвторая', '\r']);
     expect(screenOf(result).kind).toBe('working');
+  });
+
+  it('Codex: отправляет описание с логом через пустую строку после проверки вставки', async () => {
+    const text = 'The device rejects the correct PIN.\n\n21:41:50\nexample.devices.FanDevice\nAuthorization not confirmed — check PIN\n21:41:49\nSession ready';
+    const f = fake('codex', 'idle', (sent) => sent.startsWith('paste:') ? 'input-paragraph' : sent === '\r' ? 'working' : undefined);
+    const result = await act(f, { kind: 'prompt', text });
+    expect(result).toMatchObject({ ok: true, screen: { kind: 'working' } });
+    expect(f.sent).toEqual([`paste:${text}`, '\r']);
   });
 
   it('отказ tmux на вставке: причина словами, без текста запроса и командной строки, клавиша отправки не уходит', async () => {
@@ -1285,7 +1397,7 @@ describe('sessionAct — прерывание, режим, модель, сжа�
 
   it('model набирает команду меню моделей из профиля и отдаёт экран с меню', async () => {
     const f = fake('claude', 'idle', (sent) => (sent === '/model' ? claudeInput('/model') : sent === '\r' ? 'menu-model' : undefined));
-    expect(screenOf(await act(f, { kind: 'model', to: 'opus' }))).toEqual({ kind: 'menu', menu: 'model' });
+    expect(screenOf(await act(f, { kind: 'model', to: 'opus' }))).toMatchObject({ kind: 'menu', menu: 'model' });
     expect(f.sent).toEqual(['/model', '\r']);
   });
 
@@ -1394,13 +1506,13 @@ describe('sessionAct — отправить очередь сейчас (Claude:
 
   it('Claude: две клавиши по порядку; успех — очередь на экране стала короче', async () => {
     const f = fake('claude', 'queued-two', (sent) => (sent === CTRL_S ? 'working' : undefined));
-    expect(await act(f, { kind: 'send-now', queued: 2 })).toMatchObject({ ok: true, screen: { kind: 'working' } });
+    expect(await act(f, { kind: 'send-now', queued: 2, stamp: await seenQueue(f) })).toMatchObject({ ok: true, screen: { kind: 'working' } });
     expect(f.sent).toEqual([CTRL_X, CTRL_S]);
   });
 
   it('очередь не стала короче — отказ: отправилась ли она, не подтверждено', async () => {
     const f = fake('claude', 'queued-two', () => undefined);
-    expect(await act(f, { kind: 'send-now' })).toMatchObject({ ok: false, reason: 'stale' });
+    expect(await act(f, { kind: 'send-now', stamp: await seenQueue(f) })).toMatchObject({ ok: false, reason: 'stale' });
     expect(f.sent).toEqual([CTRL_X, CTRL_S]);
   });
 
@@ -1409,13 +1521,13 @@ describe('sessionAct — отправить очередь сейчас (Claude:
     expect(await act(idle, { kind: 'send-now' })).toMatchObject({ ok: false, reason: 'stale' });
     expect(idle.sent).toEqual([]);
     const other = fake('claude', 'queued-two', () => undefined);
-    expect(await act(other, { kind: 'send-now', queued: 1 })).toMatchObject({ ok: false, reason: 'stale' });
+    expect(await act(other, { kind: 'send-now', queued: 1, stamp: await seenQueue(other) })).toMatchObject({ ok: false, reason: 'stale' });
     expect(other.sent).toEqual([]);
   });
 
   it('Codex такой клавиши не называет — unsupported', async () => {
     const f = fake('codex', 'queue-edit-two', () => undefined);
-    expect(await act(f, { kind: 'send-now' })).toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(await act(f, { kind: 'send-now', stamp: await seenQueue(f) })).toMatchObject({ ok: false, reason: 'unsupported' });
     expect(f.sent).toEqual([]);
   });
 });
@@ -1429,7 +1541,7 @@ describe('sessionAct — возврат сообщения из очереди �
     const f = fake('codex', 'queue-edit-two', (sent) =>
       sent === SHIFT_LEFT ? 'queue-returned' : sent === CTRL_U ? 'queued-followup' : undefined,
     );
-    const result = await act(f, { kind: 'unqueue', queued: 2 });
+    const result = await act(f, { kind: 'unqueue', queued: 2, stamp: await seenQueue(f) });
     expect(result).toMatchObject({ ok: true, taken: 'Reply with exactly: beta-two', screen: { kind: 'working', input: '' } });
     expect(f.sent).toEqual([SHIFT_LEFT, CTRL_U]);
   });
@@ -1441,7 +1553,7 @@ describe('sessionAct — возврат сообщения из очереди �
       if (sent === CTRL_U) return ++erased >= 3 ? 'working' : undefined;
       return undefined;
     });
-    const result = await act(f, { kind: 'unqueue' });
+    const result = await act(f, { kind: 'unqueue', stamp: await seenQueue(f) });
     expect(result).toMatchObject({
       ok: true,
       taken: 'Reply with exactly: alpha-one\nReply with exactly: beta-two',
@@ -1458,7 +1570,7 @@ describe('sessionAct — возврат сообщения из очереди �
 
   it('клиент видел другое число сообщений в очереди — отказ до клавиш', async () => {
     const f = fake('codex', 'queue-edit-two');
-    const result = await act(f, { kind: 'unqueue', queued: 1 });
+    const result = await act(f, { kind: 'unqueue', queued: 1, stamp: await seenQueue(f) });
     expect(result).toMatchObject({ ok: false, reason: 'stale' });
     expect(!result.ok && result.detail).toMatch(/queue has changed/);
     expect(f.sent).toEqual([]);
@@ -1481,7 +1593,7 @@ describe('sessionAct — возврат сообщения из очереди �
 
   it('после клавиши текст в строке не появился — отказ, клавиш больше нет', async () => {
     const f = fake('codex', 'queue-edit-two');
-    const result = await act(f, { kind: 'unqueue' });
+    const result = await act(f, { kind: 'unqueue', stamp: await seenQueue(f) });
     expect(result).toMatchObject({ ok: false, reason: 'stale' });
     expect(!result.ok && result.detail).toMatch(/did not come back/);
     expect(f.sent).toEqual([SHIFT_LEFT]);
@@ -1490,7 +1602,7 @@ describe('sessionAct — возврат сообщения из очереди �
   it('в строке оказался не тот текст, что стоял в очереди, — отказ, строка не стирается', async () => {
     const other = shot('codex', 'queue-returned').map((line) => line.replace('exactly: beta-two', 'something else'));
     const f = fake('codex', 'queue-edit-two', (sent) => (sent === SHIFT_LEFT ? other : undefined));
-    const result = await act(f, { kind: 'unqueue' });
+    const result = await act(f, { kind: 'unqueue', stamp: await seenQueue(f) });
     expect(result).toMatchObject({ ok: false, reason: 'stale' });
     expect(!result.ok && result.detail).toMatch(/not the queued message.*left in the agent input line/);
     expect(f.sent).toEqual([SHIFT_LEFT]);
@@ -1498,29 +1610,27 @@ describe('sessionAct — возврат сообщения из очереди �
 
   it('строка не стёрлась — отказ называет, что сообщение осталось в строке агента', async () => {
     const f = fake('codex', 'queue-edit-two', (sent) => (sent === SHIFT_LEFT ? 'queue-returned' : undefined));
-    const result = await act(f, { kind: 'unqueue' });
+    const result = await act(f, { kind: 'unqueue', stamp: await seenQueue(f) });
     expect(result).toMatchObject({ ok: false, reason: 'stale' });
     expect(!result.ok && result.detail).toMatch(/left in the agent input line/);
     expect(f.sent[0]).toBe(SHIFT_LEFT);
     expect(f.sent.slice(1).every((key) => key === CTRL_U)).toBe(true);
   });
 
-  it('длинное сообщение, показанное в очереди не целиком, сверяется по началу и возвращается целиком', async () => {
-    let erased = 0;
-    const f = fake('codex', 'queue-cut', (sent) => {
-      if (sent === SHIFT_LEFT) return 'queue-returned-long';
-      if (sent === CTRL_U) return ++erased >= 11 ? 'working' : undefined;
-      return undefined;
-    });
-    const result = await act(f, { kind: 'unqueue', queued: 1 });
-    expect(result.ok && result.taken?.split('\n')).toEqual([
-      'Reply with exactly: epsilon and then this sentence is deliberately long so that it does not fit into one hundred and',
-      'twenty columns of the pane at all, okay',
-      'line two',
-      'line three',
-      'line four',
-      'line five',
-    ]);
+  it('обрезанная очередь не получает отпечатка: одинаковый видимый префикс не доказывает скрытый текст', async () => {
+    for (const hidden of ['original invisible ending', 'changed invisible ending']) {
+      const f = fake('codex', 'queue-cut', (sent) => sent === SHIFT_LEFT
+        ? shot('codex', 'queue-returned-long').map((line) => line.replace('line five', hidden))
+        : sent === CTRL_U ? 'working' : undefined);
+      const live = await sessionLive('work', f.src);
+      expect(live.ok).toBe(true);
+      if (!live.ok) throw new Error(live.detail);
+      expect(live.screen.queue?.some((item) => item.cut)).toBe(true);
+      expect(live.screen.queueStamp).toBeUndefined();
+      const result = await act(f, { kind: 'unqueue', queued: 1, stamp: live.screen.queueStamp });
+      expect(result).toMatchObject({ ok: false, reason: 'stale' });
+      expect(f.sent).toEqual([]);
+    }
   });
 });
 

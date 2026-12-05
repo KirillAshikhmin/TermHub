@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import { splitWorkerBootstrap } from './build/sw-bootstrap';
 
 // Тот же бандл раздают два хоста: LAN-агент и remote-relay. Vite пишет в статику
 // агента; этот плагин по завершении сборки зеркалит её в ../relay/static, чтобы
@@ -22,7 +23,7 @@ function mirrorToRelay(): Plugin {
 // относительный — ассеты грузятся от текущего пути, а не от корня домена.
 export default defineConfig({
   base: './',
-  plugins: [mirrorToRelay()],
+  plugins: [splitWorkerBootstrap(), mirrorToRelay()],
   build: {
     // Собранный web кладётся в статику агента; тот раздаёт index.html как
     // no-cache, а assets/* — immutable (имена с хэшами).

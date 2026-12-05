@@ -194,6 +194,18 @@ describe('вопрос Codex в ленте', () => {
     expect(entry.truncated).toBeUndefined();
   });
 
+  it('передаёт ответ следующей страницей, даже когда вопрос уже показан в чате', async () => {
+    const file = put('codex-delayed.jsonl', [
+      xCall('fc1', 'call_delayed', 'request_user_input_async', { questions: [{ title: 'Как назвать ветку?' }] }, 1),
+      xOut('call_delayed', { accepted: true }, 2),
+    ]);
+    const first = await page(file, 'codex');
+    fs.appendFileSync(file, JSON.stringify(xReply('m1', 'call_delayed', 0, 'Как назвать ветку?', 'demo', 3)) + '\n');
+    const next = await readFeed(file, 'codex', { after: first.tail });
+    expect(next).toMatchObject({ ok: true, questionReplies: [{ callId: 'call_delayed', target: 0, answer: ['demo'] }] });
+    if (next.ok) expect(next.tail).not.toBe(first.tail);
+  });
+
   it('асинхронный вопрос без вариантов и ответ на него записью человека', async () => {
     const file = put('codex-async-reply.jsonl', [
       xCall('fc1', 'call_1', 'request_user_input_async', { questions: [{ title: 'Как назвать ветку?' }] }, 1),
@@ -231,8 +243,8 @@ describe('вопрос Codex в ленте', () => {
     ]);
     const entry = question((await page(file, 'codex')).entries);
     expect(entry.questions).toEqual([
-      { text: 'Что налить?', header: 'Напиток', options: [{ label: 'Чай', hint: 'Горячий' }, { label: 'Вода', hint: 'Холодная' }], answer: ['Чай'] },
-      { text: 'Сколько?', header: 'Объём', answer: ['пол-литра'] },
+      { id: 'drink', text: 'Что налить?', header: 'Напиток', options: [{ label: 'Чай', hint: 'Горячий' }, { label: 'Вода', hint: 'Холодная' }], answer: ['Чай'] },
+      { id: 'size', text: 'Сколько?', header: 'Объём', answer: ['пол-литра'] },
     ]);
   });
 

@@ -1,3 +1,5 @@
+import type { VoiceHandler } from '../src/voice-service.js';
+import type { WorkbenchHandler } from '../src/workbench-request.js';
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -14,8 +16,11 @@ import type { TermhubConfig, DeviceScope } from '../src/config.js';
 import type { SessionService } from '../src/sessions.js';
 import type { FeedResult } from '../src/session-feed.js';
 import type { DetailResult, FeedOptions } from '../src/transcript-feed.js';
+import type { AssetReader } from '../src/feed-request.js';
 import type { UsageResult } from '../src/transcript-usage.js';
 import {
+  ASSET_BODY,
+  ASSET_BODY_JSON,
   DETAIL_BODY,
   DETAIL_BODY_JSON,
   DETAIL_CURSOR,
@@ -81,6 +86,7 @@ interface Started {
 }
 
 async function start(opts: {
+  voice?: VoiceHandler;
   config?: TermhubConfig;
   sessions?: SessionService;
   onShare?: (scope?: DeviceScope) => Promise<{ code: string; expiresAt: number }>;
@@ -99,9 +105,11 @@ async function start(opts: {
   feed?: (session: string, opts: FeedOptions) => Promise<FeedResult>;
   usage?: (session: string) => Promise<UsageResult>;
   pastes?: PasteStore;
+  workbench?: WorkbenchHandler;
   live?: (session: string) => Promise<LiveResult>;
   act?: (session: string, action: ChatAction) => Promise<ActResult>;
   detail?: (session: string, cursor: string) => Promise<DetailResult>;
+  asset?: AssetReader;
   commands?: (session: string, verify?: boolean) => Promise<CommandsResult>;
 }): Promise<Started> {
   const server = new AgentServer({
@@ -117,9 +125,12 @@ async function start(opts: {
     feed: opts.feed,
     usage: opts.usage,
     pastes: opts.pastes,
+    workbench: opts.workbench,
     live: opts.live,
+    voice: opts.voice,
     act: opts.act,
     detail: opts.detail,
+    asset: opts.asset,
     commands: opts.commands,
   });
   const port = await server.listen();
@@ -621,6 +632,19 @@ describe('AgentServer — auth/mode/login (стаб SessionService)', () => {
     expect(csp).toContain("object-src 'none'");
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it('страница визуализации получает отдельную sandbox CSP, приложение — прежнюю', async () => {
+    s = await start({ staticDir: path.resolve('packages/web/public') });
+    const response = await fetch(`${s.base}/visualization.html`);
+    const csp = response.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain('sandbox allow-scripts');
+    expect(csp).not.toContain('allow-same-origin');
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("frame-ancestors 'self'");
+    expect(csp).toContain("script-src 'unsafe-inline'");
+    const app = await fetch(`${s.base}/`);
+    expect(app.headers.get('content-security-policy')).toContain("script-src 'self' 'wasm-unsafe-eval';");
   });
 
   it('мутирующий запрос с чужого Origin отвергается (CSRF-заслон поверх SameSite)', async () => {
@@ -1320,6 +1344,18 @@ describe('GET /api/feed — лента сессии по LAN', () => {
     });
   }
 
+  it('asset: metadata locator dispatches to bounded asset reader and still requires authentication', async () => {
+    const reads: unknown[][] = [];
+    s = await start({ asset: async (...args) => { reads.push(args); return ASSET_BODY; } });
+    const endpoint = `${s.base}/api/feed?session=work&asset=77%3A512&index=2&offset=0`;
+    const response = await fetch(endpoint, { headers: { cookie: authCookie() } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(ASSET_BODY_JSON);
+    expect(reads).toEqual([['work', '77:512', 2, 0]]);
+    expect((await fetch(endpoint)).status).toBe(401);
+    expect(reads).toHaveLength(1);
+  });
+
   it('отдаёт страницу ленты как есть — тем же JSON, что и кадр FeedResult', async () => {
     await startFeed();
     const res = await fetch(`${s!.base}/api/feed?session=work`, { headers: { cookie: authCookie() } });
@@ -1627,5 +1663,56 @@ describe('GET /api/live и POST /api/act — чат по LAN', () => {
     expect(foreign.status).toBe(403);
     expect(liveAsked).toEqual([]);
     expect(acted).toEqual([]);
+  });
+});
+
+
+describe('POST /api/workbench', () => {
+  let current: Started | undefined;
+  afterEach(async () => { await current?.server.close(); current = undefined; });
+  it('requires authentication and origin before invoking service', async () => {
+    const handler = vi.fn(async () => ({ ok: true as const, action: 'list' as const, projects: [], tasks: [], workspaces: [] }));
+    current = await start({ workbench: handler });
+    const url = current.base + '/api/workbench';
+    expect((await fetch(url, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect((await fetch(url, { method: 'POST', headers: { cookie: authCookie(), origin: 'https://untrusted.invalid' }, body: '{}' })).status).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+    const result = await fetch(url, { method: 'POST', headers: { cookie: authCookie(), 'content-type': 'application/json' }, body: '{"action":"list"}' });
+    expect(await result.json()).toEqual({ ok: true, action: 'list', projects: [], tasks: [], workspaces: [] });
+    expect(handler).toHaveBeenCalledWith({ action: 'list' });
+  });
+  it('accepts all 256 long names for automatic layout while retaining the manual request size limit', async () => {
+    const handler = vi.fn(async () => ({ ok:true as const, action:'autosave-layout' as const }));
+    current = await start({ workbench: handler });
+    const order = Array.from({length:256},(_,i)=>'д'.repeat(160)+i);
+    const send = (action: string) => fetch(current!.base + '/api/workbench', {method:'POST', headers:{cookie:authCookie()}, body:JSON.stringify({action,order})});
+    expect((await send('autosave-layout')).status).toBe(200);
+    expect((await send('workspace-save')).status).toBe(413);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+  it('returns unavailable with no service and catches service failures', async () => {
+    current = await start({});
+    const result = await fetch(current.base + '/api/workbench', { method: 'POST', headers: { cookie: authCookie() }, body: '{}' });
+    expect(await result.json()).toMatchObject({ ok: false, reason: 'unavailable' });
+  });
+});
+
+
+describe('native voice LAN route', () => {
+  it('requires authentication, bounds requests and preserves provider failures', async () => {
+    const voice = { handle: vi.fn(async () => ({ ok: false as const, reason: 'login-expired' as const })), cancelOwner: vi.fn(), close: vi.fn() };
+    const { server, base } = await start({ voice });
+    const body = JSON.stringify({ session: 'chat', agent: 'claude', op: 'check' });
+    try {
+      expect((await fetch(`${base}/api/voice`, { method: 'POST', body })).status).toBe(401);
+      expect(voice.handle).not.toHaveBeenCalled();
+      const headers = { Cookie: authCookie(), 'Content-Type': 'application/json' };
+      const res = await fetch(`${base}/api/voice`, { method: 'POST', headers, body });
+      expect(await res.json()).toEqual({ ok: false, reason: 'login-expired' });
+      expect(voice.handle).toHaveBeenCalledOnce();
+      expect((await fetch(`${base}/api/voice`, { method: 'POST', headers, body: JSON.stringify({ data: 'x'.repeat(21000) }) })).status).toBe(413);
+      expect(voice.handle).toHaveBeenCalledOnce();
+    } finally { await server.close(); }
+    expect(voice.close).toHaveBeenCalledOnce();
   });
 });

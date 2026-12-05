@@ -77,3 +77,6 @@ export const DETAIL_BODY_JSON = '{"ok":true,"input":"npm test","output":"3 passe
 export const DETAIL_STALE: DetailResult = { ok: false, reason: 'cursor-stale', detail: 'cursor is not on an action' };
 
 export const DETAIL_STALE_JSON = '{"ok":false,"reason":"cursor-stale","detail":"cursor is not on an action"}';
+
+export const ASSET_BODY = { ok: true as const, mime: 'image/png', size: 5, offset: 0, data: 'aGVsbG8=', eof: true };
+export const ASSET_BODY_JSON = '{"ok":true,"mime":"image/png","size":5,"offset":0,"data":"aGVsbG8=","eof":true}';

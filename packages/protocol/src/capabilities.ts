@@ -12,11 +12,16 @@ export const CAP_USAGE = 'usage';
  *  маршруты LAN. Без этого имени веб ничего из них не шлёт. */
 export const CAP_CHAT = 'chat';
 
+/** Проекты, задачи, сохранённые пространства и проверка изменений. */
+export const CAP_WORKBENCH = 'workbench';
+
 /** Что умеет агент этой версии. */
-export const AGENT_CAPS: readonly string[] = [CAP_FEED, CAP_USAGE, CAP_CHAT];
+export const CAP_AUTOSAVE = 'autosave';
+export const CAP_VOICE = 'voice';
+export const AGENT_CAPS: readonly string[] = [CAP_FEED, CAP_USAGE, CAP_CHAT, CAP_WORKBENCH, CAP_AUTOSAVE, CAP_VOICE];
 
 /** Что понимает клиент (PWA) этой версии. */
-export const CLIENT_CAPS: readonly string[] = [CAP_FEED, CAP_USAGE, CAP_CHAT];
+export const CLIENT_CAPS: readonly string[] = [CAP_FEED, CAP_USAGE, CAP_CHAT, CAP_WORKBENCH, CAP_AUTOSAVE, CAP_VOICE];
 
 /** Список возможностей из чужого JSON: оставляет только строки и схлопывает дубли.
  *  Всё непонятное отбрасывается молча — незнакомое имя это не ошибка, а просто

@@ -3,6 +3,7 @@
 // Тело ответа у LAN и relay поэтому одно — и на отказе, и на сорванном вызове.
 
 import type { ActResult, ChatAction, CommandsResult, LiveResult } from '@termhub/protocol/chat';
+import { isResumeQuery, isNativeInput, NATIVE_COMMANDS, type NativeCommand } from '@termhub/protocol/chat';
 
 /** Экран агента в сессии. */
 export type LiveReader = (session: string) => Promise<LiveResult>;
@@ -57,6 +58,18 @@ export function parseAction(value: unknown): ChatAction | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   switch (raw.kind) {
+    case 'command':
+      if (!NATIVE_COMMANDS.includes(raw.command as NativeCommand) || typeof raw.key !== 'string' || !raw.key || raw.key.length > 128) return null;
+      return { kind: 'command', command: raw.command as NativeCommand, key: raw.key };
+    case 'native': {
+      if (typeof raw.stamp !== 'string' || !/^[0-9a-f]{64}$/.test(raw.stamp)) return null;
+      const base = { kind: 'native', stamp: raw.stamp } as const;
+      if (raw.op === 'move' && (raw.direction === 'up' || raw.direction === 'down')) return { ...base, op: raw.op, direction: raw.direction };
+      if (raw.op === 'select' && typeof raw.option === 'string' && /^[\w.-]{1,64}$/.test(raw.option)) return { ...base, op: raw.op, option: raw.option };
+      if (raw.op === 'control' && typeof raw.control === 'string' && /^[a-z][a-z-]{0,39}$/.test(raw.control)) return { ...base, op: raw.op, control: raw.control };
+      if (raw.op === 'input' && isNativeInput(raw.text)) return { ...base, op: raw.op, text: raw.text };
+      return null;
+    }
     case 'prompt':
       if (typeof raw.text !== 'string') return null;
       return {
@@ -94,19 +107,33 @@ export function parseAction(value: unknown): ChatAction | null {
     case 'step':
       if (typeof raw.stamp !== 'string' || typeof raw.to !== 'number' || !Number.isInteger(raw.to)) return null;
       return { kind: 'step', stamp: raw.stamp, to: raw.to };
+    case 'resume': {
+      if (typeof raw.stamp !== 'string' || !/^[0-9a-f]{64}$/.test(raw.stamp)) return null;
+      const base = { kind: 'resume', stamp: raw.stamp } as const;
+      if (raw.op === 'cancel') return { ...base, op: raw.op };
+      if (raw.op === 'move' && (raw.direction === 'up' || raw.direction === 'down')) {
+        return { ...base, op: raw.op, direction: raw.direction };
+      }
+      if (raw.op === 'search' && isResumeQuery(raw.query)) return { ...base, op: raw.op, query: raw.query.trim() };
+      if (raw.op === 'select' && typeof raw.option === 'string' && /^[1-9]\d{0,5}$/.test(raw.option)) {
+        return { ...base, op: raw.op, option: raw.option };
+      }
+      return null;
+    }
     case 'mode':
       return typeof raw.to === 'string' ? { kind: 'mode', to: raw.to } : null;
     case 'model':
       // Модель выбирают в меню самого агента: имя здесь ничего не решает.
       return { kind: 'model', to: typeof raw.to === 'string' ? raw.to : '' };
     case 'unqueue':
-      if (raw.queued === undefined) return { kind: 'unqueue' };
-      if (typeof raw.queued !== 'number' || !Number.isInteger(raw.queued) || raw.queued < 0) return null;
-      return { kind: 'unqueue', queued: raw.queued };
     case 'send-now':
-      if (raw.queued === undefined) return { kind: 'send-now' };
-      if (typeof raw.queued !== 'number' || !Number.isInteger(raw.queued) || raw.queued < 0) return null;
-      return { kind: 'send-now', queued: raw.queued };
+      if (raw.stamp !== undefined && (typeof raw.stamp !== 'string' || !/^[0-9a-f]{64}$/.test(raw.stamp))) return null;
+      if (raw.queued !== undefined && (typeof raw.queued !== 'number' || !Number.isSafeInteger(raw.queued) || raw.queued < 0)) return null;
+      return {
+        kind: raw.kind,
+        ...(raw.stamp === undefined ? {} : { stamp: raw.stamp as string }),
+        ...(raw.queued === undefined ? {} : { queued: raw.queued as number }),
+      };
     case 'interrupt':
     case 'compact':
     case 'take-input':

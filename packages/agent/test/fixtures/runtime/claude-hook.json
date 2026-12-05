@@ -1,0 +1,1 @@
+{"session_id":"fixture-session","prompt_id":"fixture-prompt-1","transcript_path":"/fixture/fixture-session.jsonl","hook_event_name":"UserPromptSubmit","prompt":"PRIVATE PROMPT MUST NEVER BE STORED","tool_input":{"command":"PRIVATE TOOL COMMAND"},"tool_response":{"text":"PRIVATE TOOL RESPONSE"},"last_assistant_message":"PRIVATE ASSISTANT RESPONSE"}

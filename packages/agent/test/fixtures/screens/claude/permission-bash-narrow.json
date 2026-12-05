@@ -1,0 +1,7 @@
+{
+  "agent": "claude",
+  "version": "2.1.337",
+  "cols": 55,
+  "rows": 40,
+  "capture": "tmux capture-pane -p -e"
+}

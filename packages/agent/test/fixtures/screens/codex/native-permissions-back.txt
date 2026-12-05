@@ -1,0 +1,40 @@
+    System Design [2m(skill://plugin_connector_example/artifact-template-system-design)[0m, Team
+    Alignment [2m(skill://plugin_connector_example/artifact-template-team-alignment)[0m,
+    Three-Statement Forecast
+    [2m(skill://plugin_connector_example/artifact-template-three-statement-forecast)[0m, Maintain
+    page content [2m(skill://plugin_connector_example/maintain-space)[0m, Manage schedules for
+    this page [2m(skill://plugin_connector_example/manage-schedules)[0m, Organize pages
+    [2m(skill://plugin_connector_example/organize-space)[0m, Write and edit a page
+    [2m(skill://plugin_connector_example/write-page)[0m, Create pet
+    [2m(skill://plugin_connector_example/create-pet)[0m, Pets
+    [2m(skill://plugin_connector_example/pets)[0m, Update pet
+    [2m(skill://plugin_connector_example/update-pet)[0m, plugin-management
+    [2m(skill://plugin_connector_example/plugin-management)[0m, sites
+    [2m(skill://plugin_connector_example/sites)[0m, sites-remix
+    [2m(skill://plugin_connector_example/sites-remix)[0m, Visualize
+    [2m(skill://plugin_connector_example/visualize)[0m
+    • Resource templates: (none)
+
+[1m  • codex_tui[0m: [1mconnected[0;2m (12 tools)[0m
+    • Auth: Bearer token
+    • Tools: create_thread, create_worktree, fork_thread, get_worktree_creation_status, list_archived_threads,
+    list_threads, list_worktrees, read_thread, send_message_to_thread, set_thread_archived, set_thread_title,
+    wait_threads
+    • Resources: (none)
+    • Resource templates: (none)
+
+
+
+[1m›[0m [2mAsk Codex to do anything[0m
+
+  GPT-6.2-Sol low · /tmp/codex-native/project · Проверить статус
+  [1m←[0m for agents · [1m?[0m for shortcuts
+
+
+
+
+
+
+
+
+

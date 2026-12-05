@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Visualization</title></head><body>
+<script>
+// HTTP-ответ также задаёт sandbox allow-scripts. Родитель передаёт исходник
+// помощников напрямую: CSP не нужен доступ к скриптам основного приложения.
+(() => {
+  if (parent === window) return;
+  const parentOrigin = new URL(location.href).origin;
+  function start(event) {
+    if (event.source !== parent || event.origin !== parentOrigin || event.data?.type !== 'termhub:visualization:render') return;
+    const { html, theme, colorScheme, state, generation, runtime, styles, language, statePersistence } = event.data;
+    if (typeof html !== 'string' || new TextEncoder().encode(html).byteLength > 1048576 ||
+        typeof runtime !== 'string' || runtime.length > 131072 || typeof styles !== 'string' || styles.length > 65536) return;
+    event.stopImmediatePropagation();
+    window.removeEventListener('message', start);
+    // Строки состояния не должны закрывать bootstrap-скрипт. Помощники и CSS
+    // принадлежат приложению и принимаются только от родительского окна.
+    const args = JSON.stringify({ theme: theme ?? colorScheme, state, generation, parentOrigin, language, statePersistence }).replace(/</g, '\\u003c');
+    const script = '<script>window.__termhubVisualizationConfig=' + args + ';\n' + runtime + '\n<\/script>';
+    document.open();
+    document.write('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">' +
+      '<style>' + styles + '</style>' +
+      script + '</head><body>' + html + '</body></html>');
+    document.close();
+  }
+  window.addEventListener('message', start);
+  parent.postMessage({ type: 'termhub:visualization:ready' }, parentOrigin);
+})();
+</script></body></html>

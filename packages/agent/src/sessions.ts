@@ -5,11 +5,15 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { SessionInfo } from '@termhub/protocol';
+import type { ResumeDescriptor } from '@termhub/protocol/workbench';
 import { sessionManaged, sessionWorking, sessionTitleText } from '@termhub/protocol';
 import { findSessionId, isExistingSessionName, literalTmuxName, SESSION_ID_FORMAT } from './tmux-session.js';
 export { isExistingSessionName } from './tmux-session.js';
 import { runTmux, isNoServerError, type TmuxError } from './tmux-run.js';
+import type { SessionChange } from './workbench-autosave.js';
+import { validResume, workbenchSubpath } from './workbench-request.js';
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -61,6 +65,46 @@ export function pickFreeName(base: string, taken: ReadonlySet<string>): string {
 export const SESSION_PRESETS = ['zsh', 'claude', 'codex', 'opencode'] as const;
 export type SessionPreset = (typeof SESSION_PRESETS)[number];
 const PRESETS = new Set<string>(SESSION_PRESETS);
+
+export interface SavedSessionStart {
+  name: string; root: string; subpath: string; preset: SessionPreset; tag: string;
+  resume?: ResumeDescriptor; command?: string; agentEvents?: boolean;
+  /** Workbench уже проверил живую беседу; известное несовпадение нельзя скрыть launch-tag. */
+  reuseTagged?: boolean;
+}
+export interface SavedSessionDescription {
+  name: string; cwd: string; preset?: SessionPreset; identity: string;
+  tag?: string; launchIdentity?: string; resume?: ResumeDescriptor; agentEvents?: boolean; commandHash?: string;
+}
+export interface PreparedClaudeLaunch {
+  args: string[]; activate?: () => Promise<void>; dispose?: () => Promise<void>;
+}
+export type PrepareClaude = (session: string, cwd: string) => Promise<PreparedClaudeLaunch>;
+
+function presetArgv(preset: SessionPreset, resume?: ResumeDescriptor): string[] {
+  if (preset === 'claude') return ['claude', ...(resume ? ['--resume', resume.id] : [])];
+  if (preset === 'codex') return ['codex', '-c', 'tui.animations=false', '-c', 'tui.terminal_title=["activity","thread-title"]',
+    ...(resume ? ['resume', resume.id] : []), '--no-alt-screen'];
+  return preset === 'opencode' ? ['opencode'] : [];
+}
+
+function commandPreset(command: string): SessionPreset | undefined {
+  const name = path.basename(command);
+  if (SHELL_COMMANDS.has(name)) return 'zsh';
+  if (name === 'codex' || name === 'opencode' || name === 'claude') return name;
+  if (/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(name)) return 'claude';
+  return undefined;
+}
+
+const GENERATION_FORMAT = '#{pid}:#{session_id}:#{session_created}:#{pane_id}:#{pane_pid}';
+function generation(output: string): string | undefined {
+  const value = output.trim();
+  return /^\d+:\$\d+:\d+:%\d+:\d+$/.test(value) ? value : undefined;
+}
+
+const SAVED_DESCRIPTION_FORMAT = '#{session_id}\t#{session_created}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@termhub_workbench_entry}\t#{@termhub_saved_preset}\t#{@termhub_saved_resume}\t#{@termhub_agent_events}\t#{@termhub_saved_command}\t#{@termhub_saved_generation}';
+const SAVED_TAG_FORMAT = '#{session_name}\t#{@termhub_workbench_entry}';
+function commandHash(command?: string): string { return command ? createHash('sha256').update(command).digest('hex') : ''; }
 
 /** Оболочки, которые понимают `-lic 'exec "$@"' <arg0> <argv…>`. */
 const ARGV_SHELLS = new Set(['zsh', 'bash']);
@@ -151,20 +195,30 @@ export function parseListOutput(sessionsOut: string, panesOut: string): SessionI
 
 /** Обёртка над tmux-сессиями. */
 export class SessionService {
+  private readonly changeListeners = new Set<(change: SessionChange) => Promise<void>>();
+  onChange(listener: (change: SessionChange) => Promise<void>): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+  private async changed(change: SessionChange): Promise<void> {
+    await Promise.all([...this.changeListeners].map(listener => listener(change)));
+  }
   private readonly roots: string[];
   private readonly socketName?: string;
   /** Оболочка, через которую запускаются пресеты агентов (см. presetCommand). */
   private readonly shell?: string;
+  private readonly prepareClaude?: PrepareClaude;
   private readonly bellCallbacks: Array<(session: string, task: string) => void> = [];
   private readonly prevBell = new Map<string, boolean>();
   /** Последняя задача сессии (текст из брайлевого заголовка) — для тела пуша. */
   private readonly lastTask = new Map<string, string>();
   private timer?: ReturnType<typeof setInterval>;
 
-  constructor(opts: { roots: string[]; socketName?: string; shell?: string }) {
+  constructor(opts: { roots: string[]; socketName?: string; shell?: string; prepareClaude?: PrepareClaude }) {
     this.roots = opts.roots;
     this.socketName = opts.socketName;
     this.shell = 'shell' in opts ? opts.shell : loginShell();
+    this.prepareClaude = opts.prepareClaude;
   }
 
   /** Запускает tmux с изолированным сокетом (если задан) и возвращает stdout. */
@@ -214,6 +268,7 @@ export class SessionService {
     preset: SessionPreset;
     autoName?: boolean;
     createDir?: boolean;
+    agentEvents?: boolean;
   }): Promise<{ name: string }> {
     if (!NAME_RE.test(req.name))
       throw new Error(`Invalid session name «${req.name}»: letters, digits, «_», «-» allowed, 1–40 characters`);
@@ -239,23 +294,10 @@ export class SessionService {
     // Пресет уже сверен с whitelist выше, поэтому произвольная команда сюда не пройдёт.
     // Codex overrides передаются как argv конкретного процесса: shell нет,
     // глобальный ~/.codex/config.toml не читается и не изменяется.
-    const command: string[] = [];
-    if (req.preset === 'claude') command.push('claude');
-    if (req.preset === 'codex') {
-      command.push(
-        'codex',
-        '-c', 'tui.animations=false',
-        '-c', 'tui.terminal_title=["activity","thread-title"]',
-        // Inline вместо альтернативного экрана: только так у сессии Codex остаётся
-        // история, которую можно листать (иначе её не бывает вовсе).
-        '--no-alt-screen',
-      );
-    }
-    if (req.preset === 'opencode') command.push('opencode');
-    // zsh — просто оболочка tmux по умолчанию, она и так login-интерактивная.
-    const tail = command.length > 0 ? presetCommand(this.shell, command) : [];
-    const newSession = (name: string) =>
-      this.tmux(['new-session', '-d', '-s', name, '-c', dirPath, ...tail]);
+    const newSession = async (name: string) => {
+      await this.launch(name, dirPath, req.preset, presetArgv(req.preset), req.agentEvents === true);
+      await this.changed({ type: 'create', name });
+    };
 
     try {
       if (!req.autoName) {
@@ -285,19 +327,112 @@ export class SessionService {
     }
   }
 
+  /** Параметры живой активной панели; argv чужого процесса здесь не читается. */
+  async describeSaved(name: string, options: { paneMetadataOnly?: boolean } = {}): Promise<SavedSessionDescription> {
+    const id = await this.sessionId(name);
+    const out = (await this.tmux(['display-message', '-p', '-t', `${id}:`, SAVED_DESCRIPTION_FORMAT])).replace(/\n$/, '');
+    const [session, created, server, pane, pid, cwd, command, tag, storedPreset, resumeId, events, hash, launchIdentity] = out.split('\t');
+    if (session !== id || !/^\d+$/.test(created) || !/^\d+$/.test(server) || !/^%\d+$/.test(pane) || !/^\d+$/.test(pid) || !path.isAbsolute(cwd ?? '') || /[\x00-\x1f\x7f]/.test(cwd)) throw new Error('Invalid saved session description');
+    const identity = `${server}:${session}:${created}:${pane}:${pid}`;
+    const ownsLaunch = launchIdentity === identity;
+    const observedPreset = commandPreset(command ?? '');
+    // Старые сохранённые сессии имеют только опции уровня сессии. Автоснимок
+    // читает их лишь у панели, для которой агент записал поколение при запуске.
+    if (!ownsLaunch && (launchIdentity || options.paneMetadataOnly)) return { name, cwd, identity, preset: observedPreset };
+    let preset = observedPreset;
+    // Между new-session и exec в панели ещё может быть оболочка запуска.
+    if (tag && preset === 'zsh' && PRESETS.has(storedPreset)) preset = storedPreset as SessionPreset;
+    // Явный app/test launcher остаётся shell-пресетом; node/npm argv не сохраняется.
+    if (tag && !preset && storedPreset === 'zsh') preset = 'zsh';
+    const resume = { provider: storedPreset, id: resumeId };
+    return { name, cwd, preset, identity, ...(ownsLaunch && { launchIdentity }),
+      ...(tag ? { tag } : {}), ...(validResume(resume) ? { resume } : {}),
+      ...(events === '1' ? { agentEvents: true } : {}), ...(hash ? { commandHash: hash } : {}) };
+  }
+
+  /** Внутренний запуск: вложенный путь проверяется realpath, resume всегда точный. */
+  async startSaved(req: SavedSessionStart): Promise<{ name: string; reused: boolean; identity?: string }> {
+    if (!NAME_RE.test(req.name) || !PRESETS.has(req.preset) || !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,191}$/.test(req.tag)) throw new Error('Invalid saved session');
+    if (!this.roots.includes(req.root) || !path.isAbsolute(req.root) || !workbenchSubpath(req.subpath)) throw new Error('Invalid saved directory');
+    if (req.resume && (!validResume(req.resume) || req.resume.provider !== req.preset)) throw new Error('Invalid exact resume');
+    if (req.command !== undefined && (req.preset !== 'zsh' || !req.command.trim() || req.command.length > 16_384 || req.command.includes('\0'))) throw new Error('Invalid explicit launcher command');
+    const root = await fsp.realpath(req.root);
+    const cwd = await fsp.realpath(path.resolve(root, req.subpath));
+    const relative = path.relative(root, cwd);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !(await fsp.stat(cwd)).isDirectory()) throw new Error('Saved directory escapes configured root');
+    let tagged = '';
+    try { tagged = await this.tmux(['list-sessions', '-F', SAVED_TAG_FORMAT]); }
+    catch (err) { if (!isNoServerError(err)) throw err; }
+    for (const row of req.reuseTagged === false ? [] : nonEmptyLines(tagged)) {
+      const at = row.lastIndexOf('\t');
+      if (at < 0 || row.slice(at + 1) !== req.tag) continue;
+      const d = await this.describeSaved(row.slice(0, at));
+      if (await fsp.realpath(d.cwd) === cwd && d.preset === req.preset && (d.resume?.id ?? '') === (req.resume?.id ?? '') && (d.commandHash ?? '') === commandHash(req.command)) return { name: d.name, reused: true };
+    }
+    const taken = await this.takenNames();
+    for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt++) {
+      const name = pickFreeName(req.name, taken);
+      const options = [
+        ['@termhub_workbench_entry', req.tag], ['@termhub_saved_preset', req.preset],
+        ['@termhub_saved_resume', req.resume?.id ?? ''], ['@termhub_saved_command', commandHash(req.command)],
+      ];
+      try {
+        const argv = req.command ? [this.shell && path.isAbsolute(this.shell) && ARGV_SHELLS.has(path.basename(this.shell)) ? this.shell : '/bin/sh', '-lc', req.command] : presetArgv(req.preset, req.resume);
+        const identity = await this.launch(name, cwd, req.preset, argv, req.agentEvents === true, options, req.command !== undefined);
+        return { name, reused: false, ...(identity && { identity }) };
+      } catch (err) { if (!isDuplicateSessionError(err)) throw err; taken.add(name); }
+    }
+    throw new Error('Saved session name kept colliding');
+  }
+
+  private async launch(name: string, cwd: string, preset: SessionPreset, command: string[], agentEvents: boolean, options: string[][] = [], explicitShell = false): Promise<string | undefined> {
+    const hooks = preset === 'claude' && agentEvents ? await this.prepareClaude?.(name, cwd) : undefined;
+    const argv = [...command, ...(hooks?.args ?? [])];
+    const tail = argv.length ? (explicitShell ? argv : presetCommand(this.shell, argv)) : [];
+    const flags = [...options, ...(hooks ? [['@termhub_agent_events', '1']] : [])];
+    const args = ['new-session', '-d', '-s', name, '-c', cwd, ...tail];
+    for (const [key, value] of flags) args.push(';', 'set-option', '-t', `=${name}:`, key, value);
+    if (flags.length) {
+      args.push(';', 'set-option', '-F', '-t', `=${name}:`, '@termhub_saved_generation', GENERATION_FORMAT);
+      args.push(';', 'display-message', '-p', '-t', `=${name}:`, GENERATION_FORMAT);
+    }
+    let output: string;
+    try { output = await this.tmux(args); }
+    catch (err) { await hooks?.dispose?.().catch(() => {}); throw err; }
+    try { await hooks?.activate?.(); }
+    catch (err) {
+      await hooks?.dispose?.().catch(() => {});
+      // Сессия уже запущена: отказ hooks не превращается в повторный запуск.
+      console.warn(`session ${name}: activity hooks unavailable: ${(err as Error).message}`);
+    }
+    return generation(output);
+  }
+
   private async sessionId(name: string): Promise<string> {
     if (!isExistingSessionName(name)) throw new Error('Invalid session name');
     return findSessionId(await this.tmux(['list-sessions', '-F', SESSION_ID_FORMAT]), name);
   }
 
+  /** display-message и изменение адресуют один ID в одной очереди команд tmux. */
+  private async changeSession(id: string, command: string[]): Promise<string | undefined> {
+    const args = this.changeListeners.size
+      ? ['display-message', '-p', '-t', id + ':', GENERATION_FORMAT, ';', ...command]
+      : command;
+    return generation(await this.tmux(args));
+  }
+
   async kill(name: string): Promise<void> {
-    await this.tmux(['kill-session', '-t', await this.sessionId(name)]);
+    const id = await this.sessionId(name);
+    const identity = await this.changeSession(id, ['kill-session', '-t', id]);
+    await this.changed({ type: 'kill', name, identity });
   }
 
   async rename(oldName: string, newName: string): Promise<void> {
     if (!isExistingSessionName(newName) || newName.includes('\\')) throw new Error('Invalid session name: empty names, controls and backslashes are not supported');
     // rename-session разворачивает tmux-форматы: экранируем # в буквальном имени.
-    await this.tmux(['rename-session', '-t', await this.sessionId(oldName), '--', literalTmuxName(newName)]);
+    const id = await this.sessionId(oldName);
+    const identity = await this.changeSession(id, ['rename-session', '-t', id, '--', literalTmuxName(newName)]);
+    await this.changed({ type: 'rename', name: oldName, newName, identity });
   }
 
   async dirs(): Promise<{ root: string; dirs: string[] }[]> {

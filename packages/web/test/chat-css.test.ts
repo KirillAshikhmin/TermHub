@@ -287,3 +287,29 @@ describe('ряд управления чата', () => {
     expect(getComputedStyle(ctx).whiteSpace).toBe('nowrap');
   });
 });
+
+describe('native command layout', () => {
+  it('keeps entries left aligned, wraps controls, and gives native actions touch-sized targets', () => {
+    const card = el('section', 'th-live-q th-native', chat);
+    const warning = el('pre', 'th-live-q__body', card);
+    const row = el('button', 'th-btn th-live-q__opt th-native__entry', card);
+    el('span', 'th-live-q__opt-label', row);
+    el('span', 'th-live-q__opt-hint', row);
+    const controls = el('div', 'th-native__controls', card);
+    const normal = el('button', 'th-btn th-native__control', controls);
+    const danger = el('button', 'th-btn th-native__control is-dangerous', controls);
+    const form = el('form', 'th-native__form', card);
+    const label = el('label', 'th-native__label', form);
+    const input = el('input', 'th-input', label);
+    expect(getComputedStyle(row).textAlign).toBe('left');
+    expect(getComputedStyle(row).alignItems).toBe('stretch');
+    expect(getComputedStyle(row).overflowWrap).toBe('anywhere');
+    expect(getComputedStyle(card).minWidth).toBe('0');
+    expect(getComputedStyle(warning).flexShrink).toBe('0');
+    expect(getComputedStyle(controls).flexWrap).toBe('wrap');
+    for (const target of [row, normal, danger, input]) expect(getComputedStyle(target).minHeight).toBe('44px');
+    expect(getComputedStyle(danger).color).not.toBe(getComputedStyle(normal).color);
+    form.hidden = true;
+    expect(getComputedStyle(form).display).toBe('none');
+  });
+});

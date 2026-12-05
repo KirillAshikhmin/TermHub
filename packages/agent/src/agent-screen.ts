@@ -22,6 +22,8 @@ import type {
 } from '@termhub/protocol/chat';
 
 import type { AgentProfile, DialogSign, PendingSign, QueueSign } from './agent-profiles.js';
+import { readResume, type ResumeSnapshot } from './agent-resume.js';
+import { readNative, type NativeSnapshot } from './agent-native.js';
 
 /** Строка экрана без оформления; `dim` — номера знаков, нарисованных тусклым, `lit` —
  *  нарисованных с фоном (так агент выделяет текущий шаг полосы над вопросом). */
@@ -216,10 +218,19 @@ interface Seen {
   dialog?: DialogSign;
 }
 
-export function readScreen(lines: string[], profile: AgentProfile): ScreenState {
+export function readScreen(
+  lines: string[], profile: AgentProfile, stampResume?: (snapshot: ResumeSnapshot) => string,
+  stampNative?: (snapshot: NativeSnapshot) => string,
+): ScreenState {
   const rows = lines.map(strip);
   const bottom = lastFilled(rows, rows.length - 1);
   if (bottom < 0) return unknown('empty screen');
+  const resume = readResume(rows.map(({ text }, index) => ({ text, raw: lines[index]! })), bottom, profile.agent);
+  if (resume && resume !== 'unknown-layout') return { kind: 'menu', menu: 'resume', resume: { ...resume.menu, stamp: stampResume?.(resume) ?? '' } };
+  const native = readNative(lines, profile.agent);
+  // A side answer or the conversation behind it may itself contain a "Resume session" heading.
+  if (resume === 'unknown-layout' && native?.menu.command !== 'btw') return { kind: 'menu', menu: 'resume' };
+  if (native) return { kind: 'menu', menu: native.menu.id, native: { ...native.menu, stamp: stampNative?.(native) ?? '' } };
   const tray = trayOf(rows, bottom, profile);
   const state = readAbove(rows, tray.last, profile);
   // Неузнанный экран фоновых не называет: список под ним ничего не доказывает.
@@ -558,8 +569,18 @@ function readDialog(
   // нумерованный текст, похожий на него.
   if (pointed === 0 && !multi) return null;
 
+  const prompt = lastFilled(rows, top - 1);
+  const proceed = profile.agent === 'claude' && dialog.kind === 'permission'
+    && rows[prompt]?.text.trim() === 'Do you want to proceed?';
+  if (proceed) {
+    let rule = prompt - 1;
+    while (rule >= 0 && !signs.rule.test(rows[rule]!.text)) rule--;
+    const header = rule + 1;
+    if (rows[header]?.text === ' Bash command') return readBashPermission(rows, header, prompt, options);
+    if (rule < 0) return null;
+  }
   const head = readHead(rows, top - 1, dialog, profile);
-  if (!head) return null;
+  if (!head || (proceed && !head.body)) return null;
   if (dialog.strip === true && !head.strip) return null;
   // Свой ответ заметкой: подсказка — одна из двух измеренных, и вариант, к которому
   // заметка идёт, стоит последним.
@@ -592,6 +613,29 @@ function readDialog(
     ...(preview === undefined ? {} : { byPointer: true }),
     ...(preview ? { preview } : {}),
   };
+}
+
+/** В окне Bash Claude отделяет команду двумя пунктирными линейками. Пустые строки
+ *  между ней, предупреждением и вопросом остаются внутри того же окна. */
+function readBashPermission(rows: Row[], header: number, prompt: number, options: ScreenOption[]): ScreenQuestion | null {
+  const frame = rows.slice(header + 1, prompt).map((row) => row.text);
+  const bounds = frame.flatMap((line, index) => /^╌{8,}$/u.test(line) ? [index] : []);
+  if (bounds.length !== 2) return null;
+  const [start, end] = bounds;
+  if (end <= start + 1) return null;
+  const commandRows = frame.slice(start + 1, end);
+  // Многострочную команду Claude обрамляет слева « │ », короткую — одним пробелом.
+  const gutter = commandRows.every((line) => line === ' │' || line.startsWith(' │ '));
+  if (!gutter && !(commandRows.length === 1 && commandRows[0]!.startsWith(' '))) return null;
+  const body = commandRows.map((line) => line.slice(gutter ? 3 : 1)).join('\n');
+  if (!body.trim()) return null;
+  const title = frame.slice(0, start).map((line) => line.trim()).filter(Boolean).join(' ') || 'Bash command';
+  const notice = frame.slice(end + 1).map((line) => line.replace(/^ │(?: |$)/u, '').trim()).join('\n').trim();
+  // Число секунд меняется у того же запроса. Пробелы внутри самой команды значимы,
+  // поэтому защищаем их от нормализации переносов в questionStamp.
+  const stableNotice = notice.replace(/\s+/gu, ' ').replace(/(⚠\s*Claude Code will automatically block this request in )\d+:\d{2}\b/u, '$1…');
+  const stamp = questionStamp(title, options, `Bash\u0000${Buffer.from(body).toString('base64')}\u0000${stableNotice}`);
+  return { stamp, title, body, permission: { tool: 'Bash', notice }, options };
 }
 
 /** Сколько строк вверх от подсказки ищется рамка предпросмотра. */
@@ -784,12 +828,19 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   const end = lastFilled(rows, head);
   if (end < 0) return 'no input frame';
   let first = end;
+  let crossedBlank = false;
   while (first >= 0 && !startsInput(rows[first]!.text, signs.prompt)) {
     const text = rows[first]!.text;
-    if (text === '' || !text.startsWith('  ')) return 'no input frame';
+    // Пустые строки внутри набранного сообщения — разделители абзацев. `strip`
+    // снимает с них отступ, поэтому проверяем его только у непустых продолжений.
+    if (text !== '' && !text.startsWith('  ')) return 'no input frame';
+    if (text === '') crossedBlank = true;
     first--;
   }
   if (first < 0) return 'no input frame';
+  // Через пустые строки оборванного диалога можно дойти до старой реплики «›».
+  // В таком случае «подвал» с вариантами или полем заметки не доказывает наличие ввода.
+  if (crossedBlank && block.some((text) => optionOf(text, profile) || startsInput(text.trimStart(), signs.prompt))) return strange();
   // Тем же знаком Codex рисует указатель списков и меню. Строку ввода от пункта списка
   // отличают три вещи. Над строкой ввода всегда пустая строка (или верх экрана): пункт, над
   // которым вплотную стоят другие, — список. Знак строки ввода нарисован отдельно от текста
@@ -841,6 +892,12 @@ function ruledBox(rows: Row[], bottom: number, last: number, profile: AgentProfi
   return { top, first: top + 1, last: bottom - 1, footer, items: itemsOf(footer, profile), lines };
 }
 
+function queueBottom(rows: Row[], box: Box, profile: AgentProfile): number {
+  let end = lastFilled(rows, box.top - 1);
+  while (end >= 0 && profile.screen.sideNotice?.test(rows[end]!.text)) end = lastFilled(rows, end - 1);
+  return end;
+}
+
 /** Приглашение «вопрос ждёт»: признак в подвале либо блок прямо над строкой ввода —
  *  последние непустые строки над ней, от строки с отступом вверх до заголовка. */
 function pendingOf(rows: Row[], box: Box, profile: AgentProfile): PendingInvite | undefined {
@@ -848,9 +905,9 @@ function pendingOf(rows: Row[], box: Box, profile: AgentProfile): PendingInvite 
     if (sign.footer?.test(box.footer)) return { key: sign.key };
     const block = sign.block;
     if (!block) continue;
-    const end = lastFilled(rows, box.top - 1);
+    const end = queueBottom(rows, box, profile);
     let head = end;
-    while (head >= 0 && end - head < STATUS_REACH && /^\s/u.test(rows[head]!.text)) head--;
+    while (head >= 0 && /^\s/u.test(rows[head]!.text)) head--;
     if (head < 0 || head === end || !block.head.test(rows[head]!.text)) continue;
     for (let i = head + 1; i < end; i++) {
       const found = block.count.exec(rows[i]!.text);
@@ -951,8 +1008,7 @@ function readBox(
   } else if (!signs.queue.under && queued > 0) {
     // Блок прямо над строкой ввода: строки с отступом вверх до заголовка без отступа.
     // Предупреждение у правого края стоит под блоком вплотную, но в блок не входит.
-    let end = lastFilled(rows, box.top - 1);
-    while (end >= 0 && signs.sideNotice?.test(rows[end]!.text)) end = lastFilled(rows, end - 1);
+    const end = queueBottom(rows, box, profile);
     let top = end + 1;
     const inBlock = (at: number): boolean => at >= 0 && /^\s{2}\S|^\s{4}/u.test(rows[at]!.text);
     // Пустая строка внутри блока — абзац в сообщении: над ней обязана стоять строка блока.
