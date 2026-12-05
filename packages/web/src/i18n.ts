@@ -905,6 +905,7 @@ const ru: Dict = {
       status: 'Статус', usage: 'Использование', context: 'Контекст', tasks: 'Агенты и задачи', rewind: 'Откат истории', mcp: 'MCP',
     },
     btw: { close: 'Закрыть', previous: 'Предыдущий вопрос', next: 'Следующий вопрос', up: 'Прокрутить вверх', down: 'Прокрутить вниз' },
+    notice: { continue: 'Продолжить', confirm: 'Подтвердить', cancel: 'Отмена', close: 'Закрыть' },
     resume: {
       title: 'Продолжить беседу',
       searchTitle: 'Поиск бесед',
@@ -1919,6 +1920,7 @@ const en: Dict = {
       status: 'Status', usage: 'Usage', context: 'Context', tasks: 'Agents and tasks', rewind: 'Rewind history', mcp: 'MCP',
     },
     btw: { close: 'Close', previous: 'Previous question', next: 'Next question', up: 'Scroll up', down: 'Scroll down' },
+    notice: { continue: 'Continue', confirm: 'Confirm', cancel: 'Cancel', close: 'Close' },
     resume: {
       title: 'Resume a conversation',
       searchTitle: 'Search conversations',

@@ -136,8 +136,8 @@ export interface NativeControl {
 export interface ScreenNative {
   stamp: string;
   id: string;
-  /** /btw takes a question in the ordinary composer and can then display a native panel. */
-  command: NativeCommand | 'btw';
+  /** Панель /btw и модальное уведомление могут появиться без запуска команды из меню. */
+  command: NativeCommand | 'btw' | 'notice';
   title: string;
   body?: string;
   entries: NativeEntry[];

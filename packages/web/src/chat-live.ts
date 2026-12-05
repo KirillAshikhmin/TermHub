@@ -930,7 +930,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
 
   const changeMode = async (to: string): Promise<void> => {
     const res = await ui({ kind: 'mode', to });
-    if (res?.ok && res.screen.mode !== to && state) {
+    if (res?.ok && res.screen.native?.command !== 'notice' && res.screen.mode !== to && state) {
       const actual = state.modes.find((m) => m.id === res.screen.mode)?.label ?? res.screen.mode ?? '—';
       toast(t('chat.live.modeFailed', { mode: actual }), 'error');
       noteFailure(session, 'mode', state.agent, state.version);

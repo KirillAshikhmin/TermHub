@@ -419,7 +419,7 @@ async function peekSeen(ctx: Ctx): Promise<Seen> {
     return { screen: UNKNOWN, invite: undefined, lines: [] };
   }
   return {
-    ...stampedScreen(shot.lines, ctx),
+    ...await screenWithProcess(shot.lines, ctx),
     invite: readPending(shot.lines, ctx.profile),
     lines: shot.lines,
   };
@@ -1055,6 +1055,7 @@ async function mode(ctx: Ctx, to: unknown): Promise<ActResult> {
       await ctx.src.sleep(STEP_MS);
       const next = await peekSeen(ctx);
       const s = next.screen;
+      if (s.native?.command === 'notice') return done(s);
       if (atInput(s) && s.mode !== undefined) met = s.mode !== before;
       else if (atInput(s) && before !== undefined) met = atInput(seen.screen) && sameLines(next.lines, seen.lines);
       seen = next;

@@ -120,7 +120,7 @@ export function mountNative(host: HTMLElement, act: (action: NativeAction) => vo
         });
         list.replaceChildren(...rows);
         controls.replaceChildren(...menu.controls.map((control) => {
-          const label = menu?.command === 'btw' ? t(`chat.btw.${control.id}`) : control.label;
+          const label = next.command === 'btw' || next.command === 'notice' ? t(`chat.${next.command}.${control.id}`) : control.label;
           const b = button('th-native__control', label, () => {
             if (b.parentElement === controls) invoke({ kind: 'native', stamp, op: 'control', control: control.id });
           });

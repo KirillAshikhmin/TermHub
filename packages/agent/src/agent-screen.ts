@@ -24,6 +24,7 @@ import type {
 import type { AgentProfile, DialogSign, PendingSign, QueueSign } from './agent-profiles.js';
 import { readResume, type ResumeSnapshot } from './agent-resume.js';
 import { readNative, type NativeSnapshot } from './agent-native.js';
+import { readClaudeNotice } from './agent-native-claude.js';
 
 /** Строка экрана без оформления; `dim` — номера знаков, нарисованных тусклым, `lit` —
  *  нарисованных с фоном (так агент выделяет текущий шаг полосы над вопросом). */
@@ -227,17 +228,25 @@ export function readScreen(
   if (bottom < 0) return unknown('empty screen');
   const resume = readResume(rows.map(({ text }, index) => ({ text, raw: lines[index]! })), bottom, profile.agent);
   if (resume && resume !== 'unknown-layout') return { kind: 'menu', menu: 'resume', resume: { ...resume.menu, stamp: stampResume?.(resume) ?? '' } };
-  const native = readNative(lines, profile.agent);
-  // A side answer or the conversation behind it may itself contain a "Resume session" heading.
-  if (resume === 'unknown-layout' && native?.menu.command !== 'btw') return { kind: 'menu', menu: 'resume' };
+  const native = readNative(lines, profile.agent) ?? framedNotice(rows, bottom, profile);
+  // В переписке за панелью может стоять заголовок старого «Resume session».
+  if (resume === 'unknown-layout' && native?.menu.command !== 'btw' && native?.menu.command !== 'notice') return { kind: 'menu', menu: 'resume' };
   if (native) return { kind: 'menu', menu: native.menu.id, native: { ...native.menu, stamp: stampNative?.(native) ?? '' } };
   const tray = trayOf(rows, bottom, profile);
   const state = readAbove(rows, tray.last, profile);
-  // Неузнанный экран фоновых не называет: список под ним ничего не доказывает.
   if (state.kind === 'unknown' || tray.agents.length === 0) return state;
-  // Список нарисован — число из подвала рядом с ним лишнее.
   const { agentCount: _count, ...rest } = state;
   return { ...rest, agents: tray.agents };
+}
+
+function framedNotice(rows: Row[], last: number, profile: AgentProfile): NativeSnapshot | undefined {
+  if (profile.agent !== 'claude' || !/\b(?:continue|confirm|cancel|close)$/u.test(rows[last]!.text)) return;
+  let top = last - 1;
+  while (top >= 0 && !/^(?:─{10,}|▔{10,})$/u.test(rows[top]!.text.trim())) top--;
+  if (top < 0) return;
+  // Та же линейка бывает нижней границей поля ввода: под ней уже обычный подвал.
+  if (profile.screen.rule.test(rows[top]!.text) && ruledBox(rows, top, last, profile)) return;
+  return readClaudeNotice(rows.slice(top + 1, last + 1).map(row => row.text));
 }
 
 /** Экран без списка под подвалом: `last` — его последняя строка. */

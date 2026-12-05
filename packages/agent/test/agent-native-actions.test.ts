@@ -31,6 +31,24 @@ async function stamp(f: ReturnType<typeof fake>) {
 }
 
 describe('native menu actions', () => {
+  it.each([['continue', '\r'], ['cancel', '\x1b']])('waits for the user to %s the notice after a mode switch', async (control, key) => {
+    const lines = readFileSync(new URL('./fixtures/claude-auto-notice.txt', import.meta.url), 'utf8').split('\n');
+    const f = fake('idle-plan', 'claude');
+    f.react(() => f.set(lines));
+    const result = await sessionAct('work', { kind: 'mode', to: 'auto' }, f.src);
+    expect(result).toMatchObject({ ok: true, screen: { native: { command: 'notice' } } });
+    expect(f.sent).toEqual(['\x1b[Z']);
+    const stamp = result.ok && result.screen.native!.stamp;
+    if (!stamp) throw Error('missing notice stamp');
+    f.set(lines.map(line => line.replace('api.deepseek.com', 'other.example')));
+    const action = { kind: 'native', op: 'control', control, stamp } as const;
+    expect(await sessionAct('work', action, f.src)).toMatchObject({ ok: false, reason: 'stale' });
+    expect(f.sent).toEqual(['\x1b[Z']);
+    f.set(lines);
+    f.react(() => f.set(fixture('idle-auto', 'claude')));
+    expect(await sessionAct('work', action, f.src)).toMatchObject({ ok: true, screen: { kind: 'idle' } });
+    expect(f.sent).toEqual(['\x1b[Z', key]);
+  });
   it('focuses a visible model with arrows, and never confirms the choice implicitly', async () => {
     const f = fake();
     const before = await stamp(f);

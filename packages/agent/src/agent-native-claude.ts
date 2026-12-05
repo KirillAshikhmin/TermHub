@@ -389,6 +389,28 @@ function btw(lines: string[], raw?: readonly string[]): NativeSnapshot | undefin
   return value;
 }
 
+/** Простое модальное сообщение: абзацы на одном отступе, затем отдельный абзац с клавишами. */
+export function readClaudeNotice(popup: string[]): NativeSnapshot | undefined {
+  const first = popup.find(line => line.trim());
+  const pad = first && /^ +(?=\S)/.exec(first)?.[0];
+  if (!pad || popup.some(line => line && (!line.startsWith(pad) || !/^\S/.test(line.slice(pad.length))))) return;
+  const text = popup.map(line => line.slice(pad.length));
+  // Поля, меню со своим указателем и списки вариантов требуют своего разборщика.
+  if (text.some(line => /^(?:[❯›╭╰│┌└▏]|\d+[.)]\s|\[[ xX]\]\s)/u.test(line))) return;
+  const paragraphs = text.join('\n').trim().split(/\n{2,}/u);
+  if (paragraphs.length < 2) return;
+  const footer = paragraphs.pop()!.replace(/\s+/gu, ' ');
+  const keys = /^(Enter to (continue|confirm)(?: · Esc to cancel)?|Esc to close)$/.exec(footer);
+  if (!keys) return;
+  const title = paragraphs.shift()!.replace(/\s+/gu, ' ');
+  const value = snapshot('notice', 'notice', title, [paragraphs.join('\n\n')]);
+  if (keys[2] === 'continue') control(value, 'continue', 'Continue', ENTER);
+  if (keys[2] === 'confirm') control(value, 'confirm', 'Confirm', ENTER);
+  if (footer.endsWith('Esc to cancel')) control(value, 'cancel', 'Cancel', ESC);
+  if (footer === 'Esc to close') control(value, 'close', 'Close', ESC);
+  return value;
+}
+
 export function readClaudeNative(lines: string[], raw?: readonly string[]): NativeSnapshot | undefined {
   const side = btw(lines, raw);
   if (side) return side;

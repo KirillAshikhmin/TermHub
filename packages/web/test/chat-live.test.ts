@@ -668,6 +668,25 @@ describe('окно терминала закрылось', () => {
 });
 
 describe('режим', () => {
+  it('показывает промежуточный диалог Claude и ждёт нажатия кнопки', async () => {
+    const fx = fixture(live(IDLE));
+    await mount(fx);
+    fx.actNext({ ok: true, screen: { kind: 'menu', menu: 'notice', native: {
+      stamp: 'notice1', command: 'notice', id: 'notice', title: 'Changes to auto mode', body: 'Gateway details',
+      entries: [], controls: [{ id: 'continue', label: 'Continue' }, { id: 'cancel', label: 'Cancel' }],
+    } } });
+    const select = q<HTMLSelectElement>('.th-live__mode')!;
+    select.value = 'plan';
+    select.dispatchEvent(new Event('change'));
+    await run();
+    expect(q('.th-native')?.textContent).toContain('Gateway details');
+    expect(q('[data-control="continue"]')?.textContent).toBe('Продолжить');
+    expect(q('[data-control="cancel"]')?.textContent).toBe('Отмена');
+    expect(q<HTMLElement>('.th-chat-term')!.hidden).toBe(true);
+    expect(toasts()).toEqual([]);
+    expect(fx.acts).toEqual([{ kind: 'mode', to: 'plan' }]);
+  });
+
   it('показывает режим с экрана; после выбора — фактический из ответа; не совпал — тост и сбой', async () => {
     const fx = fixture(live(IDLE));
     await mount(fx);
