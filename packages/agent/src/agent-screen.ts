@@ -818,6 +818,10 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
     return missing();
   }
 
+  if (signs.box === 'border') {
+    return borderBox(rows, last, profile);
+  }
+
   // `open`: строка ввода — последний на экране блок, начатый знаком ввода с начала строки;
   // под ним пустая строка и подвал — непрерывные строки с отступом до конца экрана. Подвал
   // читается, а не сверяется: строку состояния собирает пользователь, а строка подсказок
@@ -838,7 +842,7 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   if (end < 0) return 'no input frame';
   let first = end;
   let crossedBlank = false;
-  while (first >= 0 && !startsInput(rows[first]!.text, signs.prompt)) {
+  while (first >= 0 && !startsInput(rows[first]!.text, signs.prompt, signs.promptFloat)) {
     const text = rows[first]!.text;
     // Пустые строки внутри набранного сообщения — разделители абзацев. `strip`
     // снимает с них отступ, поэтому проверяем его только у непустых продолжений.
@@ -849,7 +853,7 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   if (first < 0) return 'no input frame';
   // Через пустые строки оборванного диалога можно дойти до старой реплики «›».
   // В таком случае «подвал» с вариантами или полем заметки не доказывает наличие ввода.
-  if (crossedBlank && block.some((text) => optionOf(text, profile) || startsInput(text.trimStart(), signs.prompt))) return strange();
+  if (crossedBlank && block.some((text) => optionOf(text, profile) || startsInput(text.trimStart(), signs.prompt, signs.promptFloat))) return strange();
   // Тем же знаком Codex рисует указатель списков и меню. Строку ввода от пункта списка
   // отличают три вещи. Над строкой ввода всегда пустая строка (или верх экрана): пункт, над
   // которым вплотную стоят другие, — список. Знак строки ввода нарисован отдельно от текста
@@ -871,6 +875,29 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   return { top: first, first, last: end, footer, items: itemsOf(footer, profile), lines: block.map((text) => text.trim()) };
 }
 
+/** `border` (opencode): полноэкранная рамка с `┃` слева. Строка ввода — верхняя из двух
+ *  строк с `┃` (под ней строка состояния с `┃  Build ·`), ниже — низ рамки `╹▀▀▀…`,
+ *  под ним нижняя полоса и значки (в подвал не входят). Подвал — строка состояния
+ *  и низ рамки: они прижаты тем же отступом. Пустой строки между вводом и подвалом нет. */
+function borderBox(rows: Row[], last: number, profile: AgentProfile): Box | string {
+  const signs = profile.screen;
+  // Низ рамки: строка из `╹` и `▀` с отступом. Ищем её снизу вверх в пределах досягаемости.
+  const bottomRe = /^\s+╹[▀━╌╍┄┈▔═]+$/u;
+  let bottom = last;
+  while (bottom >= 0 && last - bottom <= FOOTER_REACH && !bottomRe.test(rows[bottom]!.text)) bottom--;
+  if (bottom < 1) return 'no input frame';
+  // Строка состояния — сразу над низом рамки: начинается с отступа и `┃`.
+  if (bottom - 1 < 0 || !/^\s+┃/.test(rows[bottom - 1]!.text)) return 'no input frame';
+  // Строка ввода — над строкой состояния: тоже `┃`, но текст после неё непустой.
+  const inputLine = bottom - 2;
+  if (inputLine < 0 || !/^\s+┃\s+\S/.test(rows[inputLine]!.text)) return 'no input frame';
+  if (!startsInput(rows[inputLine]!.text, signs.prompt, signs.promptFloat)) return 'no input frame';
+  // Подвал — строка состояния и низ рамки.
+  const block = rows.slice(bottom - 1, bottom + 1).map((row) => row.text);
+  const end = bottom - 1;
+  return { top: inputLine, first: inputLine, last: inputLine, footer: block.join('  '), items: itemsOf(block.join('  '), profile), lines: block.map((t) => t.trim()) };
+}
+
 function itemsOf(footer: string, profile: AgentProfile): string[] {
   const sep = profile.screen.statusLine?.sep;
   if (!sep) return [];
@@ -880,9 +907,11 @@ function itemsOf(footer: string, profile: AgentProfile): string[] {
     .filter((item) => item !== '');
 }
 
-/** После знака Claude ставит неразрывный пробел, Codex — обычный. */
-function startsInput(text: string, prompt: string): boolean {
-  return text === prompt || (text.startsWith(prompt) && /^[ \u00a0]/u.test(text.slice(prompt.length)));
+/** После знака Claude ставит неразрывный пробел, Codex — обычный. У opencode знак `┃`
+ *  прижат отступом (`promptFloat`): ведущие пробелы обрезаются до проверки. */
+function startsInput(text: string, prompt: string, floatPrompt?: true): boolean {
+  const check = floatPrompt === true ? text.trimStart() : text;
+  return check === prompt || (check.startsWith(prompt) && /^[ \u00a0]/u.test(check.slice(prompt.length)));
 }
 
 /** Рамка `ruled` с нижней линейкой `bottom`; подвал — строки под ней до `last`. */
@@ -891,7 +920,7 @@ function ruledBox(rows: Row[], bottom: number, last: number, profile: AgentProfi
   let top = bottom - 1;
   while (top >= 0 && !signs.rule.test(rows[top]!.text)) top--;
   if (top < 0 || top === bottom - 1) return null;
-  if (!startsInput(rows[top + 1]!.text, signs.prompt)) return null;
+  if (!startsInput(rows[top + 1]!.text, signs.prompt, signs.promptFloat)) return null;
   for (let i = top + 2; i < bottom; i++) {
     const text = rows[i]!.text;
     if (text !== '' && !text.startsWith('  ')) return null;

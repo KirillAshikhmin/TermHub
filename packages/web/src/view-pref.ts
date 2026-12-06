@@ -42,11 +42,11 @@ export function setSessionViewPref(session: string, view: SessionView): void {
   }
 }
 
-/** Чат возможен: в панели Claude или Codex, и обе стороны объявили `chat`.
- *  opencode, обычная оболочка и агент старше чата — переключателя нет. */
+/** Чат возможен: в панели Claude, Codex или opencode, и обе стороны объявили `chat`.
+ *  обычная оболочка и агент старше чата — переключателя нет. */
 export function chatCapable(info: { command?: string }, caps: readonly string[]): boolean {
   const agent = sessionAgent(info.command ?? '');
-  return (agent === 'claude' || agent === 'codex') && caps.includes('chat');
+  return (agent === 'claude' || agent === 'codex' || agent === 'opencode') && caps.includes('chat');
 }
 
 /** Вид по умолчанию: чат, если агент опознан, иначе терминал. */
@@ -97,7 +97,6 @@ export function sessionInfo(transport: ListLike, session: string): Promise<Sessi
 export function wantsChat(session: string, info: { command?: string } | null, caps: readonly string[]): boolean {
   if (!caps.includes('chat')) return false;
   const agent = sessionAgent(info?.command ?? '');
-  if (agent === 'opencode') return false;
-  if (agent === 'claude' || agent === 'codex') return true;
+  if (agent === 'claude' || agent === 'codex' || agent === 'opencode') return true;
   return sessionViewPref(session) === 'chat';
 }

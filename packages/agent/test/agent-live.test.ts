@@ -244,8 +244,9 @@ describe('sessionLive — что на экране агента', () => {
 
     const open = fake('claude', 'shell', undefined, {
       found: { ok: true, agent: 'opencode', files: ['/db'], session: 's', complete: true, live: true },
+      command: 'opencode',
     });
-    expect(await sessionLive('work', open.src)).toMatchObject({ ok: false, reason: 'unknown-format' });
+    expect(await sessionLive('work', open.src)).toMatchObject({ ok: true, agent: 'opencode' });
 
     const gone = fake('claude', 'idle');
     gone.src.capture = async () => {

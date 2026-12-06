@@ -29,14 +29,14 @@ describe('выбор вида по сессии', () => {
     expect(defaultView({ command: 'claude' }, CAPS)).toBe('chat');
     expect(defaultView({ command: '2.1.322' }, CAPS)).toBe('chat'); // Claude называет процесс версией
     expect(defaultView({ command: 'codex' }, CAPS)).toBe('chat');
-    expect(defaultView({ command: 'opencode' }, CAPS)).toBe('term');
+    expect(defaultView({ command: 'opencode' }, CAPS)).toBe('chat');
     expect(defaultView({ command: 'zsh' }, CAPS)).toBe('term');
     expect(defaultView({ command: 'claude' }, ['feed'])).toBe('term'); // агент старше чата
   });
 
   it('chatCapable: переключатель нужен ровно там, где чат возможен', () => {
     expect(chatCapable({ command: 'claude' }, CAPS)).toBe(true);
-    expect(chatCapable({ command: 'opencode' }, CAPS)).toBe(false);
+    expect(chatCapable({ command: 'opencode' }, CAPS)).toBe(true);
     expect(chatCapable({ command: 'claude' }, [])).toBe(false);
   });
 

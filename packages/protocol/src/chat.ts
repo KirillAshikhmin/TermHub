@@ -7,7 +7,7 @@
 
 import type { RichActivity, RichAsset, RichSource } from './rich.js';
 
-export type AgentId = 'claude' | 'codex';
+export type AgentId = 'claude' | 'codex' | 'opencode';
 
 /** Что сейчас на экране агента. `unknown` — экран не узнан: кнопок по догадке нет. */
 export type ScreenKind = 'idle' | 'working' | 'question' | 'permission' | 'menu' | 'unknown';

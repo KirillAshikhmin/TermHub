@@ -77,9 +77,8 @@ describe('переключатель вида', () => {
     expect(sw(await bar(transportOf('2.1.322', ['feed', 'chat'])))).not.toBeNull();
   });
 
-  it('нет переключателя: opencode, оболочка, агент старше чата, не удалось спросить сессии', async () => {
+  it('нет переключателя: оболочка, агент старше чата, не удалось спросить сессии', async () => {
     for (const t of [
-      transportOf('opencode', ['feed', 'chat']),
       transportOf('zsh', ['feed', 'chat']),
       transportOf('claude', ['feed']),
       transportOf('claude', ['feed', 'chat'], () => Promise.reject(new Error('down'))),
@@ -90,6 +89,11 @@ describe('переключатель вида', () => {
       // вкладка ленты прежняя: кнопка внутри плашки «Терминал»
       expect(el.querySelector('a.th-holotab--term .th-holotab__feed')).not.toBeNull();
     }
+  });
+
+  it('opencode с возможностью chat — переключатель есть', async () => {
+    const el = await bar(transportOf('opencode', ['feed', 'chat']));
+    expect(sw(el)).not.toBeNull();
   });
 
   it('подсвечена позиция текущего вида: чат на экране ленты, терминал на терминале, ни одна — на проводнике', async () => {

@@ -142,12 +142,17 @@ export interface QueueSign {
 export interface ScreenSigns {
   /** Знак строки ввода и указателя в списках. */
   prompt: string;
+  /** Знак стоит не в начале строки (у opencode `┃` прижат отступом): `startsInput`
+   *  обрезает ведущие пробелы перед проверкой. */
+  promptFloat?: true;
   /** Как устроена строка ввода: `ruled` — между двумя линейками, подвал под нижней;
-   *  `open` — строка, пустая строка, подвал. */
-  box: 'ruled' | 'open';
+   *  `open` — строка, пустая строка, подвал; `border` — полноэкранная рамка с `┃` слева
+   *  (opencode): строка ввода с рамкой, под ней строка состояния, низ рамки, ниже — полоса
+   *  с каталогом и клавишами (в подвал не входит). */
+  box: 'ruled' | 'open' | 'border';
   /** Линейка рамки (вся строка). В верхнюю линейку Claude вписывает подпись сессии. */
   rule: RegExp;
-  /** `open`: какой бывает последняя строка подвала при строке ввода… */
+  /** `open`/`border`: какой бывает последняя строка подвала при строке ввода… */
   footer?: RegExp;
   /** …и какой не бывает ни одна его строка: подсказки меню выглядят так же, как подвал. */
   notFooter?: RegExp;
@@ -699,7 +704,53 @@ const CODEX: AgentProfile = {
   },
 };
 
-const PROFILES: Record<AgentId, AgentProfile> = { claude: CLAUDE, codex: CODEX };
+/** OpenCode TUI 2.4.5. Полноэкранное приложение (alt-screen) с рамкой `┃` слева.
+ *  Строка ввода — внутри рамки: `   ┃  текст`, под ней строка состояния `   ┃  Build · …`,
+ *  низ рамки `   ╹▀▀▀…`, под ним нижняя полоса (каталог, `shift+tab agents`, `ctrl+p commands`).
+ *  Отправка — Enter, перенос строки — Shift+Enter/Ctrl+Enter/Alt+Enter, прерывание — Esc,
+ *  смена режима — Tab/Shift+Tab (Build/Plan), очистка ввода — Ctrl+C, команды — Ctrl+P. */
+const OPENCODE: AgentProfile = {
+  agent: 'opencode',
+  name: 'OpenCode',
+  tested: { min: '2.4.5', max: '2.4.5' },
+  command: /^opencode$/,
+  keys: {
+    submit: '\r',
+    interrupt: '\x1b',
+    modeCycle: '\t',
+    newline: '\x1b\r',
+    clearInput: ['\x03'],
+  },
+  modes: [
+    { id: 'build', label: 'Build' },
+    { id: 'plan', label: 'Plan' },
+  ],
+  models: [],
+  efforts: [],
+  commands: { model: 'model', compact: 'compact' },
+  builtins: [],
+  screen: {
+    prompt: '┃',
+    promptFloat: true,
+    box: 'border',
+    // Строка ввода и строка состояния начинаются с отступа и `┃`; признак строки ввода —
+    // текст после `┃` непустой (подсказка «Ask anything…» или набранный текст), у строки
+    // состояния после `┃` идёт ` Build ·`.
+    rule: /^$/,
+    footer: /^   ┃  Build ·/,
+    footerLines: 2,
+    talk: /^   ┃\s+\S/,
+    status: /^   ┃  (Build|Plan|Working)\b/,
+    queue: { item: /^$/ },
+    chip: /^$/,
+    free: /^Ask anything…/,
+    dialogs: [],
+    menus: [],
+    popup: /^$/,
+  },
+};
+
+const PROFILES: Record<AgentId, AgentProfile> = { claude: CLAUDE, codex: CODEX, opencode: OPENCODE };
 
 export function profileOf(agent: AgentId): AgentProfile {
   return PROFILES[agent];

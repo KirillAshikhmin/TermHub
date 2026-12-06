@@ -273,7 +273,6 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
   let agent: AgentId;
   let file: string | undefined;
   if (found.ok) {
-    if (found.agent === 'opencode') return fail('unknown-format', 'chat is not available for opencode sessions');
     // Запись определителя пережила агента: файл беседы верен, а в панели уже не он. Кадр
     // агента при этом остаётся на экране, и по нему клавиши ушли бы в оболочку.
     if (!found.live) return fail('no-agent', `the agent that wrote the transcript no longer runs in ${shot.pane}`);
@@ -282,6 +281,9 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
   } else if (found.reason === 'no-transcript' && found.agent === 'codex') {
     // Агент есть, беседы на диске ещё нет (её не начинали): чат обязан дать написать
     // первый запрос. Агента называет сам определитель.
+    agent = found.agent;
+  } else if (found.reason === 'no-transcript' && found.agent === 'opencode') {
+    // То же для opencode: клиент в панели есть, беседы в базе ещё нет.
     agent = found.agent;
   } else if (found.reason === 'no-transcript' && claudeCommand(shot.command)) {
     // То же, когда определитель агента не назвал: Claude зовёт процесс панели версией.
@@ -294,6 +296,13 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
     // Claude до принятия экрана доверия каталогу в реестре сессий ещё не записан: агента
     // называют команда панели и экран, который читается его профилем.
     agent = 'claude';
+  } else if (
+    found.reason === 'no-agent' &&
+    opencodeCommand(shot.command) &&
+    readScreen(shot.lines, profileOf('opencode')).kind !== 'unknown'
+  ) {
+    // То же для opencode: клиент в панели есть, определитель не нашёл базу бесед.
+    agent = 'opencode';
   } else {
     return { ok: false, reason: found.reason, detail: found.detail };
   }
@@ -323,6 +332,10 @@ function claudeWelcomeModel(lines: string[]): string | undefined {
 
 function claudeCommand(command: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(command) || /^claude\b/.test(command);
+}
+
+function opencodeCommand(command: string): boolean {
+  return /^opencode\b/.test(command);
 }
 
 /** Отпечаток сохраняет пробелы, порядок и границы сообщений: равное число сообщений

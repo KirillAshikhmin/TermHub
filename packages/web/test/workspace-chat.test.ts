@@ -94,10 +94,9 @@ describe('вход в сессию', () => {
     }
   });
 
-  it('оболочка, opencode и агент старше чата открываются терминалом', async () => {
+  it('оболочка и агент старше чата открываются терминалом', async () => {
     for (const [command, caps] of [
       ['zsh', ['feed', 'chat']],
-      ['opencode', ['feed', 'chat']],
       ['claude', ['feed']],
     ] as const) {
       forgetCaps();
@@ -150,11 +149,11 @@ describe('вход в сессию', () => {
 });
 
 describe('вкладка ленты', () => {
-  it('Claude + chat — чат; без чата, opencode, оболочка без выбора — прежняя лента', async () => {
+  it('Claude + chat — чат; без чата и оболочка без выбора — прежняя лента', async () => {
     for (const [command, caps, wantChat] of [
       ['claude', ['feed', 'chat'], true],
       ['claude', ['feed'], false],
-      ['opencode', ['feed', 'chat'], false],
+      ['opencode', ['feed', 'chat'], true],
       ['zsh', ['feed', 'chat'], false],
     ] as const) {
       forgetCaps();
