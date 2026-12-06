@@ -54,6 +54,12 @@ npx termhub connect|pair|devices|revoke|service   # см. cli.ts
    раньше ломал тест-заглушку — теперь тест изолирован (передаёт пустой
    `staticDir`), но **держи дерево чистым перед прогоном**: если сомневаешься,
    `rm -rf packages/{agent,relay}/static` перед `npx vitest run`.
+   **Работающий агент раздаёт web с диска (`packages/agent/static`).** Если
+   static снёс или трогал — после всех правок обязателен полный `npm run build`
+   (vite собирает web → static; `npm run build -w @termhub/agent` web НЕ собирает)
+   и рестарт агента (`launchctl kickstart -k gui/$(id -u)/dev.termhub.agent`),
+   иначе веб отдаёт «TermHub: build the web bundle / The web interface has not
+   been built yet».
 
 3. **Крипто-роли фиксированы:** агент = `server`, клиенты (web/CLI) = `client`
    в `sessionKeys`. Хендшейк: plaintext `hello{edPub}` → проверка fingerprint ∈
