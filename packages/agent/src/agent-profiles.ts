@@ -733,14 +733,15 @@ const OPENCODE: AgentProfile = {
     prompt: '┃',
     promptFloat: true,
     box: 'border',
-    // Строка ввода и строка состояния начинаются с отступа и `┃`; признак строки ввода —
-    // текст после `┃` непустой (подсказка «Ask anything…» или набранный текст), у строки
-    // состояния после `┃` идёт ` Build ·`.
-    rule: /^$/,
-    footer: /^   ┃  Build ·/,
-    footerLines: 2,
-    talk: /^   ┃\s+\S/,
-    status: /^   ┃  (Build|Plan|Working)\b/,
+    // Низ рамки: ╹▀▀▀… с отступом (отступ может быть разным)
+    rule: /^\s+╹[▀━╌╍┄┈═]+$/u,
+    // Строка состояния сразу над низом рамки: начинается с отступа и ┃
+    footer: /^\s+┃\s+(Build|Plan|Working)\b/,
+    footerLines: 1,
+    // Строка ввода: начинается с отступа и ┃, после знака непустой текст
+    talk: /^\s+┃\s+\S/,
+    // Статусная строка (дублирует footer, но ловит Working отдельно)
+    status: /^\s+┃\s+(Build|Plan|Working)\b/,
     queue: { item: /^$/ },
     chip: /^$/,
     free: /^Ask anything…/,

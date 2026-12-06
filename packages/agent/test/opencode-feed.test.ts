@@ -50,6 +50,31 @@ const db = (name: string, msgs: Msg[]): string => {
   return file;
 };
 
+/** База со схемой opencode ≥2.4: части ответа (`text`/`reasoning`/`tool`) лежат в `session_part`, а в
+ *  `session_message.data.content` пусто — как на живой базе 2.4.5. */
+const dbWithParts = (name: string, msgs: Msg[], parts: Array<{ seq: number; ordinal: number; type: string; data: unknown }>): string => {
+  const file = path.join(dir, `${name}.db`);
+  const conn = new DatabaseSync(file);
+  conn.exec(
+    'CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, ' +
+      'seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL); ' +
+      'CREATE TABLE session_part (message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL, ' +
+      'type text NOT NULL, call_id text, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL, ' +
+      'PRIMARY KEY (message_id, ordinal))',
+  );
+  const putMsg = conn.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const putPart = conn.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  for (const m of msgs) {
+    const data = typeof m.data === 'string' ? m.data : JSON.stringify(m.data);
+    putMsg.run(`msg_${m.seq}_${m.session ?? SES}`, m.session ?? SES, m.type, m.seq, T0 + m.seq, T0 + m.seq, data);
+  }
+  for (const p of parts) {
+    putPart.run(`msg_${p.seq}_${SES}`, SES, p.ordinal, p.type, null, T0 + p.seq, T0 + p.seq, typeof p.data === 'string' ? p.data : JSON.stringify(p.data));
+  }
+  conn.close();
+  return file;
+};
+
 const user = (seq: number, text: string): Msg => ({
   type: 'user',
   seq,
@@ -134,6 +159,28 @@ describe('readOpencodeFeed: записи', () => {
     const r = page(await readOpencodeFeed(file, SES));
     expect(r.entries.map((e) => e.text)).toEqual(['моя', 'тоже моя']);
   });
+
+  it('части ответа из session_part (схема ≥2.4) попадают в ленту, пустой content строки — нет', async () => {
+    const file = dbWithParts('parts', [user(4, 'почини'), answer(6, [])], [
+      { seq: 6, ordinal: 0, type: 'reasoning', data: { type: 'reasoning', text: 'Смотрю sessions.ts' } },
+      { seq: 6, ordinal: 1, type: 'tool', data: { type: 'tool', id: '1', name: 'read', state: { status: 'completed', input: { path: '/w/sessions.ts', limit: 50 } } } },
+      { seq: 6, ordinal: 2, type: 'text', data: { type: 'text', text: 'Нашёл причину.' } },
+    ]);
+    const r = page(await readOpencodeFeed(file, SES));
+    expect(r.entries.map((e) => [e.kind, e.text, e.tool ?? ''])).toEqual([
+      ['human', 'почини', ''],
+      ['thinking', 'Смотрю sessions.ts', ''],
+      ['tool', 'read /w/sessions.ts', 'read'],
+      ['agent', 'Нашёл причину.', ''],
+    ]);
+    expect(r.entries.slice(1).map((e) => e.id)).toEqual([`msg_6_${SES}`, `msg_6_${SES}#1`, `msg_6_${SES}#2`]);
+  });
+
+  it('старая схема (2.2, части в content) продолжает работать без session_part', async () => {
+    const file = db('legacy', [user(4, 'почини'), answer(6, [{ type: 'text', text: 'Готово.' }])]);
+    const r = page(await readOpencodeFeed(file, SES));
+    expect(r.entries.map((e) => [e.kind, e.text])).toEqual([['human', 'почини'], ['agent', 'Готово.']]);
+  });
 });
 
 describe('readOpencodeFeed: страницы и курсоры', () => {
@@ -214,6 +261,22 @@ describe('readOpencodeFeed: ответ, который ещё пишется', (
     conn.prepare('UPDATE session_message SET data = ? WHERE seq = 7').run(
       JSON.stringify({ time: { created: T0 + 7, completed: T0 + 9 }, content: [{ type: 'text', text: 'Готово' }] }),
     );
+    conn.close();
+    const next = page(await readOpencodeFeed(file, SES, { after: r.tail }));
+    expect(next.entries.map((e) => e.text)).toEqual(['Готово']);
+  });
+
+  it('части недописанного ответа в session_part в ленту не едут, курсор перед строкой', async () => {
+    const file = dbWithParts('stream-parts', [user(4, 'вопрос'), streaming(7)], []);
+    const r = page(await readOpencodeFeed(file, SES));
+    expect(r.entries.map((e) => e.text)).toEqual(['вопрос']);
+    expect(r.tail).toBe(`${SES}:5`);
+    // Дописался: появляются части — приходят целиком следующим приращением.
+    const conn = new DatabaseSync(file);
+    const upd = conn.prepare('UPDATE session_message SET data = ? WHERE seq = 7');
+    upd.run(JSON.stringify({ time: { created: T0 + 7, completed: T0 + 9 }, content: [] }));
+    conn.prepare('INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(`msg_7_${SES}`, SES, 0, 'text', null, T0 + 7, T0 + 9, JSON.stringify({ type: 'text', text: 'Готово' }));
     conn.close();
     const next = page(await readOpencodeFeed(file, SES, { after: r.tail }));
     expect(next.entries.map((e) => e.text)).toEqual(['Готово']);

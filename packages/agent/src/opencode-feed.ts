@@ -31,6 +31,7 @@ import {
 const BATCH = 100;
 
 const LAST_SQL = 'SELECT seq, type, data, id FROM session_message WHERE session_id = ? ORDER BY seq DESC LIMIT 1';
+const PART_SQL = 'SELECT data FROM session_part WHERE message_id = ? ORDER BY ordinal';
 const BACK_SQL =
   'SELECT seq, type, data, id FROM session_message WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?';
 const FWD_SQL =
@@ -80,14 +81,34 @@ export async function readOpencodeFeed(
 function page(conn: DatabaseSync, session: string, opts: FeedOptions): FeedPage | FeedFailure {
   const limit = limitOf(opts.limit);
   const end = endOf(conn, session);
+  // Части ответа (текст, мышление, вызов) у opencode ≥2.4 лежат в `session_part`, а не в теле
+  // `session_message` (там `content` пуст). У старой схемы (2.2) таблицы нет — тогда части
+  // внутри строки, и запрос просто не выполняется.
+  const partStmt = (() => {
+    try {
+      return conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'").get() ? conn.prepare(PART_SQL) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const partsOf = (id: string): Array<Record<string, unknown>> => {
+    if (!partStmt) return [];
+    const rows = partStmt.all(id) as Array<{ data: string }>;
+    const out: Array<Record<string, unknown>> = [];
+    for (const r of rows) {
+      try { out.push(JSON.parse(r.data)); } catch {}
+    }
+    return out;
+  };
+  const parseRow = (r: Record<string, unknown>): Row => parse(r, partsOf(String(r.id)));
   const raw = opts.around ?? opts.before ?? opts.after;
   const at = raw === undefined ? end : cursorOf(raw, session, end);
   if (at === null) return fail('cursor-stale', `cursor ${raw} is not from opencode session ${session}`);
   if (opts.around !== undefined) {
     // Половина лимита до записи и половина от неё — как у файловой ленты.
     const half = Math.floor(limit / 2);
-    const back = half > 0 ? take(session, backSlice(conn, session, at, half), half, true, at) : null;
-    const fwd = take(session, fwdSlice(conn, session, at, end, limit - half), limit - half, false, at);
+    const back = half > 0 ? take(session, backSlice(conn, session, at, half, partsOf), half, true, at) : null;
+    const fwd = take(session, fwdSlice(conn, session, at, end, limit - half, partsOf), limit - half, false, at);
     return {
       ok: true,
       agent: 'opencode',
@@ -100,11 +121,11 @@ function page(conn: DatabaseSync, session: string, opts: FeedOptions): FeedPage 
     };
   }
   if (opts.after !== undefined) {
-    const fwd = take(session, fwdSlice(conn, session, at, end, limit), limit, false, at);
+    const fwd = take(session, fwdSlice(conn, session, at, end, limit, partsOf), limit, false, at);
     return { ok: true, agent: 'opencode', ...fwd, bof: !hasBefore(conn, session, at), eof: fwd.edge };
   }
   // Хвост и `before` — один и тот же кусок назад: у хвоста он от границы читаемого.
-  const back = take(session, backSlice(conn, session, at, limit), limit, true, at);
+  const back = take(session, backSlice(conn, session, at, limit, partsOf), limit, true, at);
   return { ok: true, agent: 'opencode', ...back, bof: back.edge, eof: at >= end };
 }
 
@@ -112,7 +133,8 @@ function page(conn: DatabaseSync, session: string, opts: FeedOptions): FeedPage 
 function endOf(conn: DatabaseSync, session: string): number {
   const last = conn.prepare(LAST_SQL).get(session);
   if (!last) return 0;
-  const row = parse(last);
+  // Части для границы не нужны: решения `pending` по ним не бывает (пишется только время/ошибка).
+  const row = parse(last, []);
   return fromOpencode(String(last.type), String(last.data), String(last.id)).pending ? row.seq : row.seq + 1;
 }
 
@@ -134,14 +156,14 @@ function cursor(session: string, seq: number): string {
 }
 
 /** Строки до `at`, от поздних к ранним порциями, пока не наберётся записей на страницу. */
-function backSlice(conn: DatabaseSync, session: string, at: number, limit: number): Slice {
+function backSlice(conn: DatabaseSync, session: string, at: number, limit: number, partsOf: (id: string) => Array<Record<string, unknown>>): Slice {
   const rows: Row[] = [];
   let bound = at;
   let count = 0;
   for (;;) {
     const batch = conn.prepare(BACK_SQL).all(session, bound, BATCH);
     for (const r of batch) {
-      const row = parse(r);
+      const row = parse(r, partsOf(String(r.id)));
       rows.unshift(row);
       count += row.entries.length;
     }
@@ -152,14 +174,14 @@ function backSlice(conn: DatabaseSync, session: string, at: number, limit: numbe
 }
 
 /** Строки с `at` и до границы читаемого, от ранних к поздним. */
-function fwdSlice(conn: DatabaseSync, session: string, at: number, end: number, limit: number): Slice {
+function fwdSlice(conn: DatabaseSync, session: string, at: number, end: number, limit: number, partsOf: (id: string) => Array<Record<string, unknown>>): Slice {
   const rows: Row[] = [];
   let from = at;
   let count = 0;
   for (;;) {
     const batch = conn.prepare(FWD_SQL).all(session, from, end, BATCH);
     for (const r of batch) {
-      const row = parse(r);
+      const row = parse(r, partsOf(String(r.id)));
       rows.push(row);
       count += row.entries.length;
     }
@@ -169,9 +191,9 @@ function fwdSlice(conn: DatabaseSync, session: string, at: number, end: number, 
   }
 }
 
-function parse(r: Record<string, unknown>): Row {
+function parse(r: Record<string, unknown>, parts: Array<Record<string, unknown>>): Row {
   const seq = Number(r.seq);
-  const parsed = fromOpencode(String(r.type), String(r.data), String(r.id));
+  const parsed = fromOpencode(String(r.type), String(r.data), String(r.id), parts);
   return { seq, entries: parsed.entries, broken: parsed.broken };
 }
 

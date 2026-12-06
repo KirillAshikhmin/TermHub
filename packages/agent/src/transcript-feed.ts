@@ -1279,8 +1279,13 @@ function withDetail(entry: FeedEntry): FeedEntry {
  *  идентификаторы у них те же: строка, затем `#<номер>`. `pending` — ответ ещё пишется:
  *  его строка в базе уже есть и будет расти, и читатель держит курсор перед ней, как перед
  *  недописанной строкой файла. Служебные типы (`system`, `synthetic`, `model-switched`) в
- *  ленту не идут: их пишет сам opencode, а не человек и не модель. */
-export function fromOpencode(type: string, data: string, id: string): Parsed & { pending: boolean } {
+ *  ленту не идут: их пишет сам opencode, а не человек и не модель.
+ *
+ *  Части ответа (`content`) у opencode ≥2.4 лежат не в теле `session_message`, а строками
+ *  таблицы `session_part` (по `message_id`); тело тогда несёт пустой `content`. Когда части
+ *  переданы явно, они и служат содержимым ответа, а `rec.content` остаётся запасом для
+ *  старой схемы (2.2), где части были внутри строки. */
+export function fromOpencode(type: string, data: string, id: string, parts?: Array<Record<string, unknown>>): Parsed & { pending: boolean } {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -1299,7 +1304,8 @@ export function fromOpencode(type: string, data: string, id: string): Parsed & {
   }
   if (type === 'assistant') {
     const out: FeedEntry[] = [];
-    for (const item of Array.isArray(rec.content) ? rec.content : []) {
+    const content = parts && parts.length > 0 ? parts : (Array.isArray(rec.content) ? rec.content : []);
+    for (const item of content) {
       if (item === null || typeof item !== 'object') continue;
       const part = item as Record<string, unknown>;
       const text = str(part.text);

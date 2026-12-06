@@ -2370,3 +2370,12 @@ describe('Codex: нумерованный список в настоящей с�
     expect(readScreen(['  Pick', '', '› 1. Yes', '  2. No', ...hint], codex).kind).toBe('unknown');
   });
 });
+
+describe('opencode: полноэкранная рамка (снимок живой панели)', () => {
+  it('пустое поле ввода распознаётся как экран агента (нет «no input frame»)', () => {
+    const lines = readFileSync(`${ROOT}opencode/border.txt`, 'utf8').split('\n');
+    if (lines[lines.length - 1] === '') lines.pop();
+    // Подвал opencode: `  ┃  Build auto · …`; строка ввода — рамка-строка над ним (пустая).
+    expect(readScreen(lines, profileOf('opencode')).kind).not.toBe('unknown');
+  });
+});

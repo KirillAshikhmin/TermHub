@@ -875,27 +875,33 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   return { top: first, first, last: end, footer, items: itemsOf(footer, profile), lines: block.map((text) => text.trim()) };
 }
 
-/** `border` (opencode): полноэкранная рамка с `┃` слева. Строка ввода — верхняя из двух
- *  строк с `┃` (под ней строка состояния с `┃  Build ·`), ниже — низ рамки `╹▀▀▀…`,
- *  под ним нижняя полоса и значки (в подвал не входят). Подвал — строка состояния
- *  и низ рамки: они прижаты тем же отступом. Пустой строки между вводом и подвалом нет. */
+/** `border` (opencode): полноэкранная рамка с `┃` слева. Низ рамки — строка `╹▀▀▀▀…`
+ *  с отступом; сразу над ней строка состояния `┃  Build · …`, над ней — строка ввода (та же
+ *  рамка `┃`): поле ввода opencode и есть ближайшая к подвалу строка рамки, пустая или с
+ *  набранным текстом. Под низом рамки — нижняя полоса клавиш и вкладок (в подвал не входят).
+ *  Разговор (тоже `┃`-строки) идёт выше и отделён от строки ввода строками активности без
+ *  рамки — поэтому строка ввода однозначна: первая рамка-строка над строкой состояния. */
 function borderBox(rows: Row[], last: number, profile: AgentProfile): Box | string {
   const signs = profile.screen;
-  // Низ рамки: строка из `╹` и `▀` с отступом. Ищем её снизу вверх в пределах досягаемости.
-  const bottomRe = /^\s+╹[▀━╌╍┄┈▔═]+$/u;
+  if (!signs.footer) return 'no input frame';
+  // Низ рамки: строка из `╹` и `▀` с отступом. У профиля `border` `rule` и есть этот низ
+  // рамки (отступ бывает разным); ищем его снизу вверх в пределах досягаемости.
   let bottom = last;
-  while (bottom >= 0 && last - bottom <= FOOTER_REACH && !bottomRe.test(rows[bottom]!.text)) bottom--;
+  while (bottom >= 0 && last - bottom <= FOOTER_REACH && !signs.rule.test(rows[bottom]!.text)) bottom--;
   if (bottom < 1) return 'no input frame';
-  // Строка состояния — сразу над низом рамки: начинается с отступа и `┃`.
-  if (bottom - 1 < 0 || !/^\s+┃/.test(rows[bottom - 1]!.text)) return 'no input frame';
-  // Строка ввода — над строкой состояния: тоже `┃`, но текст после неё непустой.
-  const inputLine = bottom - 2;
-  if (inputLine < 0 || !/^\s+┃\s+\S/.test(rows[inputLine]!.text)) return 'no input frame';
+  // Строка состояния — рамка-строка с признаком режима (Build|Plan|Working) над низом рамки.
+  let statusLine = bottom - 1;
+  while (statusLine >= 0 && bottom - statusLine <= 6 && !signs.footer.test(rows[statusLine]!.text)) statusLine--;
+  if (statusLine < 0) return 'no input frame';
+  // Строка ввода — ближайшая рамка-строка над строкой состояния (пустая или с текстом — знак
+  // ввода у неё один и тот же). Непустое содержимое при этом не требуется: пустое поле — это
+  // пустой блок ввода, а не «нет рамки».
+  const inputLine = statusLine - 1;
+  if (inputLine < 0 || !/^\s+┃/.test(rows[inputLine]!.text)) return 'no input frame';
   if (!startsInput(rows[inputLine]!.text, signs.prompt, signs.promptFloat)) return 'no input frame';
   // Подвал — строка состояния и низ рамки.
-  const block = rows.slice(bottom - 1, bottom + 1).map((row) => row.text);
-  const end = bottom - 1;
-  return { top: inputLine, first: inputLine, last: inputLine, footer: block.join('  '), items: itemsOf(block.join('  '), profile), lines: block.map((t) => t.trim()) };
+  const block = rows.slice(statusLine, bottom + 1).map((row) => row.text);
+  return { top: inputLine, first: inputLine, last: inputLine, footer: rows[statusLine]!.text, items: itemsOf(rows[statusLine]!.text, profile), lines: block.map((t) => t.trim()) };
 }
 
 function itemsOf(footer: string, profile: AgentProfile): string[] {
