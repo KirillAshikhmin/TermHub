@@ -5,6 +5,7 @@ import { renderVisualizationMarkers } from './visualization-marker';
 import { renderMarkdown } from './markdown';
 import { imagePathsIn } from './chat-images';
 import { t } from './i18n';
+import { appendChatTime } from './chat-time';
 import './chat-results.css';
 
 export interface ChatResult {
@@ -98,6 +99,7 @@ export function mountChatResults(host: HTMLElement, session: string, transport: 
       if(disposed)return;
       const inMessage=(node:HTMLElement)=>node.closest<HTMLElement>('.th-feed__entry')?.dataset.cursor===item.cursor;
       const target=[...host.querySelectorAll<HTMLElement>('[data-result-key]')].find(node=>inMessage(node)&&node.dataset.resultKey===item.key)
+        ?? [...host.querySelectorAll<HTMLElement>('[data-image-path]')].find(node=>inMessage(node)&&node.dataset.imagePath===item.path)
         ?? [...host.querySelectorAll<HTMLElement>('.th-chatimg')].find(node=>inMessage(node)&&node.title===item.path);
       if(target) {
         for(let parent=target.parentElement;parent&&parent!==host;parent=parent.parentElement)if(parent instanceof HTMLDetailsElement)parent.open=true;
@@ -106,7 +108,9 @@ export function mountChatResults(host: HTMLElement, session: string, transport: 
         else {
           const preview=target.querySelector<HTMLButtonElement>('[data-action=preview]');
           if(preview && preview.getAttribute('aria-expanded')!=='true')preview.click();
-          (preview??target).focus({preventScroll:true});
+          const thumb = target.querySelector<HTMLButtonElement>('.th-chatimg');
+          if (thumb) thumb.click();
+          else (preview??target).focus({preventScroll:true});
         }
       }
     } catch {message=t('results.failed');paint();}
@@ -128,7 +132,9 @@ export function mountChatResults(host: HTMLElement, session: string, transport: 
       const text=document.createElement('span');text.className='th-chat-results__label';
       const name=document.createElement('span');name.textContent=item.name;
       const kind=document.createElement('small');kind.textContent=t(item.kind==='visualization'?'chat.visualization.title':`rich.${item.kind==='file'?'resource':item.kind}`);
-      text.append(name,kind);row.append(icon,text);row.onclick=()=>{void reveal(item);};fragment.append(row);
+      text.append(name,kind);row.append(icon,text);
+      appendChatTime(row, item.at);
+      row.onclick=()=>{void reveal(item);};fragment.append(row);
     }
     if(!filtered.length){const empty=document.createElement('p');empty.className='th-chat-results__empty';empty.textContent=t(query?'results.noMatch':'results.empty');fragment.append(empty);}
     list.replaceChildren(fragment);

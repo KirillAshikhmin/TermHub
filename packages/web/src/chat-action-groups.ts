@@ -1,6 +1,7 @@
 import './chat-action-groups.css';
 
 import { t } from './i18n';
+import { appendChatTime } from './chat-time';
 import type { FeedEntry, ToolResult } from './transport';
 
 interface ActionRow {
@@ -27,12 +28,16 @@ function stateOf(entry: FeedEntry, row?: HTMLElement): ToolResult['state'] | und
   return entry.result?.state;
 }
 
-export function importantChatAction(entry: FeedEntry, row?: HTMLElement): boolean {
+function needsAttention(entry: FeedEntry, row?: HTMLElement): boolean {
   const state = stateOf(entry, row);
-  return state === 'running' || state === 'failed' || state === 'stopped'
+  return state === 'running' || state === 'failed' || state === 'stopped' || !!row?.querySelector('.th-tool__error');
+}
+
+export function importantChatAction(entry: FeedEntry, row?: HTMLElement): boolean {
+  return needsAttention(entry, row)
     || Boolean(entry.assets?.length || entry.sources?.length || entry.activity?.length)
     || row?.dataset.rich === 'true'
-    || Boolean(row?.querySelector('.th-rich-card, .th-rich-source, .th-tool__error'));
+    || Boolean(row?.querySelector('.th-rich-card, .th-rich-source'));
 }
 
 /** Переставляем только изменившихся соседей: открытые подробности и карточки
@@ -62,7 +67,12 @@ export function mountChatActionGroups(host: HTMLElement, onLayout: () => void) {
     for (const { entry, row } of records) {
       if (entry.kind !== 'tool' || entry.questions?.length) continue;
       const group = membership.get(row);
-      row.hidden = !(revealed.has(row) || importantChatAction(entry, row) || (showActions && (!group || group.open)));
+      const showAction = revealed.has(row) || (showActions
+        ? !group || group.open || importantChatAction(entry, row)
+        : needsAttention(entry, row));
+      const resultOnly = !showAction && !showActions && !!row.querySelector('.th-rich-card, .th-rich-sources');
+      row.classList.toggle('is-result-only', resultOnly);
+      row.hidden = !showAction && !resultOnly;
     }
     for (const group of groups) {
       const actions = group.rows.filter(({ entry }) => !entry.resultEntry);
@@ -75,7 +85,7 @@ export function mountChatActionGroups(host: HTMLElement, onLayout: () => void) {
       group.errors.textContent = errors ? t('chat.actions.errors', { n: errors }) : '';
       group.errors.hidden = errors === 0;
       group.summary.setAttribute('aria-expanded', String(group.open));
-      group.summary.disabled = !showActions;
+      group.summary.hidden = !showActions;
       group.el.hidden = !showActions && group.rows.every(({ row }) => row.hidden);
     }
     onLayout();
@@ -126,6 +136,8 @@ export function mountChatActionGroups(host: HTMLElement, onLayout: () => void) {
           const group = run.map(({ row }) => membership.get(row)).find(Boolean)
             ?? createGroup(run.some(({ row }) => row.classList.contains('is-open') || (focused && row.contains(focused))));
           group.rows = run;
+          group.summary.querySelector('time')?.remove();
+          appendChatTime(group.summary, run.reduce((at, { entry }) => entry.at || at, 0));
           arrange(group.el, [group.summary, ...run.map(({ row }) => row)]);
           for (const { row } of run) nextMembership.set(row, group);
           nextGroups.push(group);
@@ -154,8 +166,8 @@ export function mountChatActionGroups(host: HTMLElement, onLayout: () => void) {
     },
     reveal(row: HTMLElement): void {
       const group = membership.get(row);
-      if (!group) return;
-      group.open = true;
+      if (!group && !row.hidden && !row.classList.contains('is-result-only')) return;
+      if (group) group.open = true;
       revealed.add(row);
       refresh();
     },

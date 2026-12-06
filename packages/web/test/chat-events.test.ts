@@ -118,7 +118,8 @@ describe('описание действия', () => {
     const row = described!.querySelector('.th-tool__head')!;
     expect([...row.children].map((n) => n.className)).toEqual(['th-feed__tooldesc', 'th-feed__toolline']);
     const line = row.children[1]!.children;
-    expect(line).toHaveLength(2);
+    expect(line).toHaveLength(3);
+    expect(line[2]!.tagName).toBe('TIME');
     expect(line[0]!.classList.contains('th-feed__toolname')).toBe(true);
     // Ленивая подсветка Bash может уже добавить hljs/th-sh; порядок и роли те же.
     expect(line[1]!.classList.contains('th-feed__tooltext')).toBe(true);
@@ -203,9 +204,9 @@ describe('события фоновых агентов', () => {
     expect(kinds).toEqual(['human', 'agent-start', 'agent', 'agent-message', 'agent-done']);
     const start = q('[data-note="agent-start"]')!;
     expect(start.classList.contains('th-feed__entry--event')).toBe(true);
-    expect(start.textContent).toBe(t('feed.note.agent-start', { name: 'Проверить сборку' }));
+    expect(start.querySelector('.th-feed__notelabel')!.textContent).toBe(t('feed.note.agent-start', { name: 'Проверить сборку' }));
     const done = q('[data-note="agent-done"]')!;
-    expect(done.textContent).toBe(`${t('feed.note.agent-done', { name: 'Проверить сборку' })} · 5m 31s`);
+    expect(done.querySelector('.th-feed__notelabel')!.textContent).toBe(`${t('feed.note.agent-done', { name: 'Проверить сборку' })} · 5m 31s`);
   });
 
   it('сбой и остановка названы; без длительности — без неё', async () => {
@@ -215,8 +216,8 @@ describe('события фоновых агентов', () => {
     ];
     await open();
     const [failed, stopped] = qa('[data-note="agent-done"]');
-    expect(failed!.textContent).toBe(t('feed.note.agent-failed', { name: 'Проверить сборку' }));
-    expect(stopped!.textContent).toBe(`${t('feed.note.agent-stopped', { name: 'Проверить сборку' })} · 12s`);
+    expect(failed!.querySelector('.th-feed__notelabel')!.textContent).toBe(t('feed.note.agent-failed', { name: 'Проверить сборку' }));
+    expect(stopped!.querySelector('.th-feed__notelabel')!.textContent).toBe(`${t('feed.note.agent-stopped', { name: 'Проверить сборку' })} · 12s`);
   });
 
   it('сообщение агента — строка «сообщение от …», по нажатию раскрывается в текст', async () => {
@@ -318,7 +319,7 @@ describe('состояние агента — строкой между пере
     expect(stop.title).toBe(t('chat.live.stop'));
     expect(stop.textContent).toBe('');
     const tools = [...q('.th-feed__tools')!.querySelectorAll<HTMLElement>('button')];
-    expect(tools.map((b) => b.dataset.toggle ?? 'stop')).toEqual(['search', 'thinking', 'actions', 'stop']);
+    expect(tools.map((b) => b.dataset.toggle ?? 'stop')).toEqual(['search', 'thinking', 'actions', 'images', 'stop']);
     stop.click();
     await flush();
     expect(acts).toEqual([{ kind: 'interrupt' }]);
@@ -347,7 +348,7 @@ describe('состояние агента — строкой между пере
   });
 });
 
-describe('три кнопки шапки переписки', () => {
+describe('кнопки шапки переписки', () => {
   const btn = (name: string): HTMLButtonElement => q<HTMLButtonElement>(`.th-feed__head .th-iconbtn[data-toggle="${name}"]`)!;
 
   it('поиск, рассуждения, действия — кнопки-иконки с подписью без «Показать»; чекбоксов нет', async () => {

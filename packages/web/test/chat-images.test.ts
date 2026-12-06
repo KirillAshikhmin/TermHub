@@ -398,6 +398,39 @@ describe('в переписке', () => {
     } as unknown as Transport;
   }
 
+  it('сворачивает одну миниатюру или все из шапки чата и запоминает общий выбор для следующего открытия', async () => {
+    const calls: string[] = [];
+    const transport = chatTransport(calls);
+    let chat = mountChat(host, 'work', transport);
+    const bulk = () => host.querySelector<HTMLButtonElement>('.th-feed__tools [data-toggle="images"]')!;
+    const controls = () => [...host.querySelectorAll<HTMLButtonElement>('.th-chatimgs button[aria-expanded]')];
+    await flush(); ManualObserver.show(); await flush();
+    expect(controls()).toHaveLength(2);
+    controls()[0]!.click();
+    expect(controls().map(btn => btn.getAttribute('aria-expanded'))).toEqual(['false','true']);
+    expect(host.querySelector<HTMLElement>('.th-chatimg')!.closest('[hidden]')).not.toBeNull();
+    controls()[1]!.click(); await flush();
+    expect(bulk()?.title).toBe('Развернуть все изображения');
+    controls()[1]!.click(); await flush();
+    expect(bulk()?.title).toBe('Свернуть все изображения');
+    expect(bulk().querySelector('svg path')).not.toBeNull();
+    bulk().click();
+    expect(controls().map(btn => btn.getAttribute('aria-expanded'))).toEqual(['false','false']);
+    expect(bulk().title).toBe('Развернуть все изображения');
+    bulk().click();
+    expect(controls().every(btn => btn.getAttribute('aria-expanded') === 'true')).toBe(true);
+    bulk().click();
+    chat.teardown();
+    chat = mountChat(host, 'work', transport);
+    await flush(); ManualObserver.show(); await flush();
+    expect(controls().map(btn => btn.getAttribute('aria-expanded'))).toEqual(['false','false']);
+    expect(calls).toHaveLength(2);
+    controls()[1]!.click(); await flush();
+    expect(calls).toEqual(['/root/a/in.png','/tmp/out/shot.png','/tmp/out/shot.png']);
+    expect(host.querySelector<HTMLImageElement>('.th-chatimg img')!.alt).toBe('shot.png');
+    chat.teardown();
+  });
+
   it('чат: миниатюры под сообщениями человека и агента; строка действия без миниатюры', async () => {
     const calls: string[] = [];
     const mount = document.createElement('div');

@@ -61,6 +61,15 @@ const summary = (group = groups()[0]!): HTMLButtonElement => group.querySelector
 const actions = (): HTMLButtonElement => host.querySelector<HTMLButtonElement>('[data-toggle="actions"]')!;
 
 describe('группы действий чата', () => {
+  it('показывает в сводке время последнего действия с известной датой', async () => {
+    const first = Date.UTC(2026, 11, 6, 3, 5), last = first + 60_000;
+    await setup(() => page([tool('a', { at: first }), tool('b', { at: last }), tool('c')]));
+    expect(summary().querySelector('time')!.dateTime).toBe(new Date(last).toISOString());
+    summary().click();
+    expect(row('a').querySelector('time')!.dateTime).toBe(new Date(first).toISOString());
+    expect(row('c').querySelector('time')).toBeNull();
+  });
+
   it('сворачивает соседние действия, сохраняя границы реплик, вопросов и вех', async () => {
     const entries = [message('human', 'human'), tool('a'), tool('b'), message('answer', 'agent'), tool('c'), tool('d'),
       tool('question', { questions: [{ text: 'Продолжить?', options: [{ label: 'Да' }] }] }),
@@ -102,7 +111,7 @@ describe('группы действий чата', () => {
   it('оставляет карточку результата доступной и не считает её отдельным вызовом', async () => {
     await setup(() => page([
       tool('a'), tool('b'), tool('result', {
-        resultEntry: true, assets: [{ kind: 'image', name: 'diagram.png', url: 'https://example.org/diagram.png' }],
+        resultEntry: true, tool: undefined, text: '', at: 123, assets: [{ kind: 'image', name: 'diagram.png', url: 'https://example.org/diagram.png' }],
       }),
     ]), { rich: true });
 
@@ -111,9 +120,14 @@ describe('группы действий чата', () => {
     expect(row('result').hidden).toBe(false);
     const card = row('result').querySelector('.th-rich-card');
     expect(card).not.toBeNull();
+    expect(row('result').querySelector('.th-tool__mark')).toBeNull();
+    expect(row('result').querySelectorAll('time')).toHaveLength(1);
     expect(card!.closest('[hidden]')).toBeNull();
     actions().click();
+    expect(summary().hidden).toBe(true);
     expect(card!.closest('[hidden]')).toBeNull();
+    actions().click();
+    expect(summary().hidden).toBe(false);
   });
 
   it('append и prepend продолжают открытую группу без пересоздания записей и загруженных подробностей', async () => {
@@ -258,7 +272,7 @@ describe('группы действий чата', () => {
     feed.refresh();
     await flush();
     expect(row('running').hidden).toBe(true);
-    expect(summary().textContent).toBe('Выполнено действий: 2');
+    expect(summary().querySelector('.th-chat-actions__label')?.textContent).toBe('Выполнено действий: 2');
     expect(summary().getAttribute('aria-expanded')).toBe('false');
   });
 

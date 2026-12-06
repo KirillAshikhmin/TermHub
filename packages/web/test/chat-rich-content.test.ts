@@ -4,7 +4,7 @@ import { createChatRichContent } from '../src/chat-rich-content';
 import type { Transport } from '../src/transport';
 import { t } from '../src/i18n';
 const flush = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
-afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function setup(over = {}) {
   const host = document.createElement('div'); document.body.append(host);
   const tr = {mode:'lan', dirs:vi.fn().mockResolvedValue([{root:'/work'}]), list:vi.fn().mockResolvedValue([]),
@@ -14,6 +14,32 @@ function setup(over = {}) {
   const rich = createChatRichContent(host,'sess',tr); return {host,tr,rich};
 }
 describe('rich content cards', () => {
+  it('keeps an image folded when its pending bytes arrive, and expands it by clicking the card without a second transfer', async () => {
+    localStorage.clear();
+    let finish!: (value: Blob) => void;
+    const fileBlob = vi.fn(() => new Promise<Blob>(resolve => { finish = resolve; }));
+    const {host,rich} = setup({fileBlob});
+    host.append(rich.reference({kind:'file',path:'/work/picture.svg'}),rich.reference({kind:'file',path:'/work/notes.pdf'}));
+    const image = host.querySelector<HTMLElement>('.th-rich-card')!;
+    const toggle = image.querySelector<HTMLButtonElement>('[data-action=preview]')!;
+    toggle.click(); await flush();
+    image.querySelector<HTMLElement>('.th-rich-card__name')!.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    finish(new Blob(['<svg/>'], {type:'image/svg+xml'})); await flush();
+    expect(image.querySelector<HTMLElement>('.th-rich-card__body')!.hidden).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    image.click(); await flush();
+    expect(image.querySelector('img')?.src).toBe('blob:test');
+    expect(image.querySelector<HTMLElement>('.th-rich-card__body')!.hidden).toBe(false);
+    image.addEventListener('click', event => { if (event.target instanceof HTMLAnchorElement) event.preventDefault(); });
+    image.querySelector<HTMLButtonElement>('[data-action=download]')!.click(); await flush();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    image.querySelector('img')!.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(fileBlob).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLElement>('.th-rich-card:last-child .th-rich-card__body')!.hidden).toBe(true);
+    rich.teardown();
+  });
   it('offers both actions with known size before reading an attachment', () => {
     const {host,rich,tr}=setup();
     rich.attach({id:'x',kind:'tool',text:'',at:0,assets:[{kind:'resource',name:'Quarterly report.xlsx',size:1536,ref:{cursor:'1:0',index:2}}]},host);

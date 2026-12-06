@@ -6,10 +6,14 @@ import { localResource } from './rich-markdown';
 import { filePathParts } from './termlinks';
 import { resolveSessionPath } from './session-path';
 import { t } from './i18n';
+import { appendChatTime } from './chat-time';
+import { chatImagesExpanded, registerImageToggle } from './chat-image-display';
 import type { DocumentLocator } from './office-preview';
 import './chat-attachments.css';
 
 const LIMIT = 20 * 1024 * 1024;
+const imageFormat = (mime: string, name: string) => /^image\/(?:png|jpeg|gif|webp|svg\+xml|avif|bmp)$/i.test(mime)
+  || /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:$|[?#])/i.test(name);
 const safeUrl = (s?: string): string | null => {
   try { const u = new URL(s ?? ''); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.href : null; } catch { return null; }
 };
@@ -91,7 +95,7 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
     else node.textContent = text;
   };
   const source = (id: string): HTMLElement => { const node=element('span','th-rich-source'); refs.set(node,id); drawSource(node,id); return node; };
-  const cardFor = (asset: RichAsset, locator: DocumentLocator = {}): HTMLElement => {
+  const cardFor = (asset: RichAsset, locator: DocumentLocator = {}, at?: number): HTMLElement => {
     const box = element('span','th-rich-card');
     if (asset.path) box.dataset.resultKey=`path:${asset.path}`;
     else if (asset.url) box.dataset.resultKey=`url:${asset.url}`;
@@ -113,6 +117,7 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
     const download = element('button','th-btn th-rich-card__download',t('rich.download')) as HTMLButtonElement;
     download.dataset.action='download';
     actions.append(preview,download); header.append(format,details,actions);
+    appendChatTime(actions, at);
     const body = element('span','th-rich-card__body'); body.hidden=true;
     box.append(header,status,body);
     const card: Card = {box,urls:[],clean:()=>{},failed:false,load:async()=>{},retry:async()=>{}}; cards.add(card);
@@ -120,12 +125,42 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
     const pending = new Set<Action>();
     let loaded=false, retryAction: Action='preview', prepared: PreparedAsset | undefined;
     let preparing: Promise<PreparedAsset> | undefined, downloadLink: HTMLAnchorElement | undefined;
+    let image = asset.kind === 'image' || imageFormat(asset.mime ?? '', name);
+    let imageExpanded = false;
+    let scheduled = false;
+    const paintImage = (expanded: boolean) => {
+      imageExpanded = expanded;
+      body.hidden = !expanded || !loaded;
+      preview.setAttribute('aria-expanded', String(expanded));
+      preview.textContent = t(expanded ? 'chat.image.collapse' : 'chat.image.expand');
+      preview.setAttribute('aria-label', t(expanded ? 'chat.image.collapseNamed' : 'chat.image.expandNamed', { name }));
+    };
+    const setImageExpanded = (expanded: boolean, lazy = false) => {
+      if (!allowed()) return;
+      scheduled = expanded && lazy && !!observer && !loaded && !pending.has('preview');
+      if (scheduled) { observer!.observe(box); return; }
+      paintImage(expanded);
+      if (!expanded) {
+        observer?.unobserve(box);
+        if (retryAction === 'preview') card.failed = false;
+      } else if (!loaded && !pending.has('preview')) {
+        void perform('preview');
+      }
+    };
+    const bindImage = () => {
+      registerImageToggle(preview, expanded => setImageExpanded(expanded, true), () => imageExpanded || scheduled);
+      box.classList.add('th-rich-card--image');
+      box.addEventListener('click', event => {
+        if (event.defaultPrevented || !(event.target instanceof Element) || event.target.closest('button, a')) return;
+        preview.click();
+      });
+    };
     const available = () => {
       if (!alive(card)) throw new Error('cancelled');
       if (!allowed()) throw new Error('denied');
     };
     const updateButtons = () => {
-      preview.disabled=!allowed() || pending.has('preview');
+      preview.disabled=!allowed() || (!image && pending.has('preview'));
       download.disabled=!allowed() || pending.has('download');
       box.setAttribute('aria-busy',String(pending.size > 0));
     };
@@ -177,6 +212,7 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
       if (!allowed()) { status.textContent=t('rich.denied'); updateButtons(); return; }
       if (action === 'preview') {
         observer?.unobserve(box);
+        if (image && !imageExpanded) return;
         if (loaded) { body.hidden=!body.hidden; preview.setAttribute('aria-expanded',String(!body.hidden)); return; }
       }
       pending.add(action); updateButtons(); card.failed=false;
@@ -185,14 +221,17 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
         const {blob,url,mime,tooLarge}=await prepare(); available();
         if (action === 'download') { downloadLink!.click(); status.textContent=''; box.dataset.state='ready'; return; }
         if (tooLarge) throw new Error('too-large');
-        const kind = /^image\/(?:png|jpeg|gif|webp|svg\+xml|avif|bmp)$/.test(mime) || /\.(?:png|jpe?g|gif|webp|svg|avif)(?:$|[?#])/i.test(name) ? 'image'
+        const kind = imageFormat(mime, name) ? 'image'
           : mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : asset.kind;
-        resetPreview(); body.hidden=false;
+        if (kind === 'image' && !image) { image = true; imageExpanded = true; bindImage(); }
+        resetPreview(); body.hidden=image && !imageExpanded;
         const mediaError=()=>{
           if (!alive(card)) return;
+          card.failed = !image || imageExpanded;
           resetPreview(); prepared=undefined; downloadLink?.remove(); downloadLink=undefined;
+          if (image) paintImage(false);
           card.urls.splice(0).forEach((value)=>URL.revokeObjectURL(value));
-          card.failed=true; retryAction='preview'; status.textContent=t('rich.failed'); box.dataset.state='error';
+          retryAction='preview'; status.textContent=t('rich.failed'); box.dataset.state='error';
         };
         if (kind==='image') { const img=document.createElement('img'); img.alt=name; img.referrerPolicy='no-referrer'; img.onerror=mediaError;img.src=url;body.append(img);
           card.clean=()=>{img.onerror=null;img.removeAttribute('src');};
@@ -205,26 +244,45 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
         } else { const a=document.createElement('a'); a.href=url; a.target='_blank'; a.rel='noopener noreferrer'; a.textContent=t('rich.open'); body.append(a); }
         if (!alive(card)) return;
         loaded=true; status.textContent=''; box.dataset.state='ready'; preview.setAttribute('aria-expanded','true');
+        if (image) paintImage(imageExpanded);
       } catch (error) {
         if (alive(card)) {
+          card.failed=action === 'download' || !image || imageExpanded;
           if (action === 'preview') resetPreview();
-          card.failed=true; retryAction=action; box.dataset.state='error';
+          if (image && action === 'preview') paintImage(false);
+          retryAction=action; box.dataset.state='error';
           const why=error instanceof Error ? error.message : '';
           status.textContent=t(why==='too-large' ? 'rich.tooLarge' : why==='denied' ? 'rich.denied' : 'rich.failed');
         }
       } finally { pending.delete(action); updateButtons(); }
     };
-    card.load=()=>perform('preview'); card.retry=()=>perform(retryAction);
-    preview.onclick=()=>{void card.load();};
+    card.load=async () => {
+      if (!scheduled) return;
+      scheduled = false;
+      paintImage(true);
+      await perform('preview');
+    };
+    card.retry=()=>{
+      if (retryAction === 'preview' && image) paintImage(true);
+      return perform(retryAction);
+    };
+    preview.onclick=()=>{ if (image) setImageExpanded(!imageExpanded); else void perform('preview'); };
     download.onclick=()=>{void perform('download');};
     updateButtons();
     if (!allowed()) status.textContent=t('rich.denied');
-    else if (asset.url && !asset.ref && !asset.path) status.textContent=t('rich.external');
-    else if (asset.kind==='image') observer?.observe(box);
+    else {
+      const external = !!asset.url && !asset.ref && !asset.path;
+      if (external) status.textContent=t('rich.external');
+      if (image) {
+        bindImage();
+        paintImage(false);
+        if (!external && observer && chatImagesExpanded(host, asset.kind === 'image')) setImageExpanded(true, true);
+      }
+    }
     return box;
   };
   return {
-    reference(ref: RichReference): HTMLElement {
+    reference(ref: RichReference, at?: number): HTMLElement {
       if (ref.kind==='source') return source(ref.id);
       if (ref.kind==='mention') {
         const node=element('span','th-rich-mention');
@@ -234,8 +292,8 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
         }
         return node;
       }
-      if (ref.kind==='file') return cardFor({kind:'resource',path:ref.path},ref);
-      return cardFor({kind:'image',...(safeUrl(ref.uri) ? {url:ref.uri} : {path:ref.uri}),name:ref.label || ref.uri.split('/').pop()});
+      if (ref.kind==='file') return cardFor({kind:'resource',path:ref.path},ref,at);
+      return cardFor({kind:'image',...(safeUrl(ref.uri) ? {url:ref.uri} : {path:ref.uri}),name:ref.label || ref.uri.split('/').pop()}, {}, at);
     },
     register(entries: FeedEntry[]): void {
       sources.clear();
@@ -243,7 +301,7 @@ export function createChatRichContent(host: HTMLElement, session: string, transp
       for (const [node,id] of refs) drawSource(node,id);
     },
     attach(entry: FeedEntry,box: HTMLElement): void {
-      for (const asset of entry.assets ?? []) box.append(cardFor(asset));
+      for (const asset of entry.assets ?? []) box.append(cardFor(asset, {}, entry.at));
       if (entry.sources?.length) { const group=document.createElement('details'), title=document.createElement('summary'); title.textContent=t('rich.sources'); group.className='th-rich-sources'; group.append(title); for (const s of entry.sources) group.append(source(s.id)); box.append(group); }
     },
     retry(): void { for (const card of cards) if (card.failed && alive(card)) void card.retry(); },

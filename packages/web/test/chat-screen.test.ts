@@ -124,13 +124,37 @@ describe('шапка сессии в виде «Чат»', () => {
 });
 
 describe('оболочка чата', () => {
+  it('показывает время записи до минут и полную локальную дату по наведению для разных видов сообщений', async () => {
+    const date = new Date(2026, 11, 6, 7, 8, 9);
+    const at = date.getTime();
+    const entries: FeedEntry[] = [
+      HUMAN, AGENT, { ...TOOL, assets: [{ kind: 'resource', name: 'test.txt', path: '/root/a/test.txt' }] },
+      PLAIN_TOOL, { id: 'q', kind: 'tool', text: '', at, questions: [{ text: 'Which one?' }] },
+      { id: 'think', kind: 'thinking', at, text: 'Consider this' }, { id: 'note', kind: 'note', at, text: 'Event' },
+    ];
+    const { transport } = fixture(() => page({ entries: [
+      ...entries.map(entry => ({ ...entry, at })), { ...HUMAN, id: 'undated', cursor: 'unknown', at: 0 },
+    ] }));
+    const chat = mountChat(host, 'work', transport);
+    await flush();
+    for (const selector of ['.th-feed__entry--human', '.th-feed__entry--agent', '.th-tool__head',
+      '.th-rich-card', '.th-chat-actions__summary', '.th-q', '.th-feed__entry--thinking', '.th-feed__entry--note']) {
+      const time = host.querySelector<HTMLTimeElement>(selector + ' time');
+      expect(time?.textContent, selector).toBe('07:08');
+      expect(time?.title, selector).toBe('06.12.2026 07:08:09');
+      expect(time?.dateTime, selector).toBe(date.toISOString());
+    }
+    expect(host.querySelector('[data-cursor="unknown"] time')).toBeNull();
+    chat.teardown();
+  });
+
   it('переписка: человек — своя запись без подписи «кто», агент — markdown с кодом, копированием и ссылками', async () => {
     const { transport } = fixture(() => page({ entries: [HUMAN, AGENT] }));
     const chat = mountChat(host, 'work', transport);
     await flush();
 
     const human = host.querySelector('.th-feed__entry--human')!;
-    expect(human.textContent).toBe('запусти тесты');
+    expect(human.querySelector('.th-feed__text')!.textContent).toBe('запусти тесты');
     expect(human.querySelector('.th-feed__who')).toBeNull();
 
     const agent = host.querySelector('.th-feed__entry--agent')!;

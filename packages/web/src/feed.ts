@@ -25,6 +25,8 @@ import { mountToolDetail, type ToolDetailHandle } from './chat-tool';
 import { importantChatAction, mountChatActionGroups } from './chat-action-groups';
 import { openCreateModal } from './dashboard';
 import { formatDate } from './format';
+import { appendChatTime } from './chat-time';
+import { mountChatImageToggle } from './chat-image-display';
 import { t } from './i18n';
 import { sessionEndNotice } from './session-ended';
 import { renderMarkdown } from './markdown';
@@ -89,7 +91,7 @@ export interface FeedHandle {
   refresh(afterResume?: boolean): void;
   /** Отправленное сообщение, которого в транскрипте ещё нет: стоит в конце переписки
    *  с пометкой и исчезает, когда агент запишет реплику с тем же текстом (поле ввода чата). */
-  addLocal(text: string, state?: LocalState): LocalMessage;
+  addLocal(text: string, state?: LocalState, at?: number): LocalMessage;
   /** Место в строке шапки переписки под состояние агента с экрана (слово состояния, время,
    *  «Стоп») — его наполняет живая часть чата. В ленте без чата не в разметке. */
   stateSlot: HTMLElement;
@@ -202,7 +204,7 @@ export interface FeedChatOptions {
   /** Миниатюры картинок под сообщениями человека и агента (`chat-images.ts`). */
   images?: { attach(box: HTMLElement, text: string): void };
   visualization?: (ref: VisualizationRef) => HTMLElement;
-  rich?: { reference(ref: RichReference): HTMLElement; attach(entry: FeedEntry, box: HTMLElement): void; register(entries: FeedEntry[]): void };
+  rich?: { reference(ref: RichReference, at?: number): HTMLElement; attach(entry: FeedEntry, box: HTMLElement): void; register(entries: FeedEntry[]): void };
   onEntries?: (entries: FeedEntry[], complete: boolean) => void;
   /** Агент впервые назвал отпечаток беседы или он изменился. */
   onTranscript?: () => void;
@@ -280,8 +282,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   let agentGone = false;
   /** Причина отказа, показанного сейчас строкой под перепиской. */
   let noticeReason: string | undefined;
-  // В чате вместо чекбоксов с подписями — три кнопки-иконки, как кнопки шапки приложения:
-  // поиск по беседе, рассуждения, действия. Чекбоксы остаются носителями состояния (их
+  // В чате поиск, рассуждения и действия — кнопки-иконки. Чекбоксы остаются носителями состояния (их
   // слушают те же обработчики), но в разметку не идут.
   const headButton = (name: 'search' | 'thinking' | 'actions', icon: string, onClick: () => void): HTMLButtonElement => {
     const b = iconButton(icon, t(`feed.toggle.${name}`), onClick);
@@ -304,6 +305,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   const searchBtn = headButton('search', 'search', () => setSearch(!searchOn, true));
   const thinkingBtn = headButton('thinking', 'bulb', () => flip(toggle));
   const actionsBtn = headButton('actions', 'bolt', () => flip(actionsToggle));
+  const imageToggle = chat ? mountChatImageToggle(main, host.closest<HTMLElement>('.th-chat') ?? host) : null;
   const paintButtons = (): void => {
     press(searchBtn, searchOn);
     press(thinkingBtn, toggle.checked);
@@ -312,7 +314,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   if (chat) {
     const tools = document.createElement('span');
     tools.className = 'th-feed__tools';
-    tools.append(searchBtn, thinkingBtn, actionsBtn, stopSlot);
+    tools.append(searchBtn, thinkingBtn, actionsBtn);
+    if (imageToggle) tools.append(imageToggle.button);
+    tools.append(stopSlot);
     head.append(agentEl, stateSlot, liveEl, usageEl, tools);
     paintButtons();
   } else head.append(agentEl, liveEl, usageEl, toggleWrap, actionsWrap);
@@ -544,6 +548,13 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       // Подряд идущие вызовы читаются одним столбиком — соседа помечаем, чтобы CSS
       // убрал зазор между ними.
       if (prev?.kind === 'tool') box.classList.add('is-cont');
+      // Отдельная запись с вложением бывает результатом уже показанного вызова.
+      if (chat?.rich && entry.resultEntry && (entry.assets?.length || entry.sources?.length)
+        && !entry.tool && !entry.text.trim() && !entry.desc && !entry.detail
+        && (!entry.result || entry.result.state === 'done')) {
+        chat.rich.attach(entry, box);
+        return box;
+      }
       // Что агент делает, его словами — первой строкой; «инструмент: аргумент» — второй.
       // Без описания строка прежняя: имя и аргумент лежат прямо в записи.
       let line: HTMLElement = box;
@@ -571,6 +582,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       what.textContent = dup ? entry.text.slice(entry.tool!.length).trimStart() : entry.text;
       line.append(what);
       if (chat) {
+        appendChatTime(line, entry.at);
         linkifyPaths(what, chat.linker);
         // Команда оболочки подсвечивается по синтаксису; подсветка заменяет узлы, поэтому
         // ссылки на пути ставятся ещё раз, когда она готова.
@@ -613,7 +625,10 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     }
 
     if (entry.kind === 'note' && (entry.note === 'agent-start' || entry.note === 'agent-done' || entry.note === 'agent-message')) {
-      renderAgentEvent(box, entry); chat?.rich?.attach(entry, box); return box;
+      renderAgentEvent(box, entry);
+      if (chat) appendChatTime(box, entry.at);
+      chat?.rich?.attach(entry, box);
+      return box;
     }
 
     if (entry.kind === 'note') {
@@ -627,6 +642,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
           ? t(`feed.note.${entry.note}`)
           : '';
       box.append(label);
+      if (chat) appendChatTime(box, entry.at);
       // Сохранённое без сжатия раскрывается по тапу (только в чате: в ленте — числа текстом).
       const expandKept = (): void => {
         if (chat && kept && entry.cursor) {
@@ -664,15 +680,14 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
 
     const meta = document.createElement('div');
     meta.className = 'th-feed__meta';
-    // В чате подписи «кто» нет: реплику человека отличает плашка справа, ответ агента —
-    // отсутствие плашки. Время остаётся подсказкой.
-    if (chat && entry.at) box.title = formatDate(entry.at);
     const who = document.createElement('span');
     who.className = 'th-feed__who';
     who.textContent =
       entry.kind === 'human' ? t('feed.you') : entry.kind === 'thinking' ? t('feed.thinking') : t(`feed.${agent}`);
     meta.append(who);
-    if (entry.at) {
+    if (chat) {
+      appendChatTime(entry.kind === 'thinking' ? meta : box, entry.at);
+    } else if (entry.at) {
       const when = document.createElement('time');
       when.className = 'th-feed__time';
       when.textContent = formatDate(entry.at);
@@ -686,7 +701,9 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     if (entry.kind === 'human') text.textContent = entry.text;
     else {
       text.classList.add('th-feed__md');
-      text.append(chat ? renderChatMarkdown(entry.text, chat.linker, entry.kind === 'agent' ? chat.visualization : undefined, chat.rich?.reference) : renderMarkdown(entry.text));
+      const rich = chat?.rich;
+      text.append(chat ? renderChatMarkdown(entry.text, chat.linker, entry.kind === 'agent' ? chat.visualization : undefined,
+        rich ? ref => rich.reference(ref, entry.at) : undefined) : renderMarkdown(entry.text));
     }
     if (chat && entry.kind !== 'thinking') box.append(text);
     else box.append(meta, text);
@@ -709,7 +726,6 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   const renderQuestion = (box: HTMLElement, entry: FeedEntry, linker: PathLinker): HTMLElement => {
     box.className = 'th-feed__entry th-feed__entry--question';
     box.dataset.kind = 'question';
-    if (entry.at) box.title = formatDate(entry.at);
     for (const q of entry.questions ?? []) {
       const item = document.createElement('div');
       item.className = 'th-q';
@@ -719,6 +735,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       mark.textContent = '?';
       const body = document.createElement('div');
       body.className = 'th-q__body';
+      appendChatTime(body, entry.at);
       if (q.header) {
         const header = document.createElement('div');
         header.className = 'th-q__header';
@@ -852,7 +869,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   const renderAgentEvent = (box: HTMLElement, entry: FeedEntry): HTMLElement => {
     box.classList.add('th-feed__entry--event');
     box.dataset.note = entry.note;
-    if (entry.at) box.title = formatDate(entry.at);
+    if (!chat && entry.at) box.title = formatDate(entry.at);
     if (entry.note === 'agent-message') {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
@@ -968,7 +985,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     const rec = exact ?? locals.find((l) => l.state !== 'failed' && l.state !== 'command' && l.delivered);
     if (rec) dropLocal(rec);
   };
-  const addLocal = (text: string, state: LocalState = 'sending'): LocalMessage => {
+  const addLocal = (text: string, state: LocalState = 'sending', at?: number): LocalMessage => {
     const box = document.createElement('div');
     box.className = 'th-feed__entry th-feed__entry--human th-feed__entry--local';
     const body = document.createElement('div');
@@ -977,6 +994,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     const status = document.createElement('div');
     status.className = 'th-feed__local';
     status.setAttribute('role', 'status');
+    if (chat) appendChatTime(box, at);
     box.append(body, status);
     const rec: LocalRec = { key: sameText(text), state, delivered: false, el: box };
     const paint = (note?: string, actions: LocalAction[] = []): void => {
@@ -985,7 +1003,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       box.classList.toggle('is-command', command);
       // Строка команды — без плашки сообщения: имя команды стоит в самой пометке.
       if (command) body.remove();
-      else if (body.parentNode !== box) box.prepend(body);
+      else if (body.parentNode !== box) box.insertBefore(body, status);
       const label = document.createElement('span');
       label.className = 'th-feed__local-state';
       label.textContent = command
@@ -1422,7 +1440,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       const canJump = jumpable(hit);
       row.disabled = !canJump;
       if (hit.cursor) row.dataset.cursor = hit.cursor;
-      if (hit.entry.at) {
+      if (!chat && hit.entry.at) {
         const when = document.createElement('time');
         when.className = 'th-feed__hittime';
         when.textContent = formatDate(hit.entry.at);
@@ -1435,6 +1453,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       text.className = 'th-feed__hittext';
       text.textContent = hit.snippet;
       row.append(kind, text);
+      if (chat) appendChatTime(row, hit.entry.at);
       if (canJump) {
         const cursor = hit.cursor!;
         row.addEventListener('click', () => void jumpTo(cursor));
@@ -1665,6 +1684,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       window.clearTimeout(searchTimer);
       document.removeEventListener('visibilitychange', fillViewport);
       heightWatch?.disconnect();
+      imageToggle?.teardown();
       actionGroups?.reset();
       entryNodes.clear();
       questionViews.clear();

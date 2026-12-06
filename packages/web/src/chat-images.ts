@@ -9,6 +9,7 @@
 
 import { noteOverlayClosed } from './overlay-events';
 import { t } from './i18n';
+import { chatImagesExpanded, registerImageToggle } from './chat-image-display';
 import { detectPaths } from './termlinks';
 import type { Transport } from './transport';
 
@@ -70,7 +71,7 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
   const scope = transport.clientScope;
   const allowed = !scope || scope.files;
   /** Путь → адрес объекта или null (отказ). Отказ запоминается: повторного запроса нет. */
-  const cache = new Map<string, Promise<string | null>>();
+  const cache = new Map<string, Promise<string | null | typeof LOST>>();
   const urls: string[] = [];
   const waiting = new Map<Element, { box: HTMLElement; paths: string[] }>();
   let disposed = false;
@@ -79,7 +80,7 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
   let chain: Promise<unknown> = Promise.resolve();
 
   /** Сообщения, чьи миниатюры не пришли из-за сбоя связи: ждут её возврата. */
-  const lost = new Map<HTMLElement, string[]>();
+  const lost = new Map<HTMLElement, () => void>();
   const load = (path: string): Promise<string | null | typeof LOST> => {
     const known = cache.get(path);
     if (known) return known;
@@ -96,12 +97,8 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
       }
     });
     chain = job;
-    const kept = job.then((res) => {
-      // Сбой связи отказом не становится: следующий запрос того же пути пойдёт в сеть.
-      if (res === LOST && cache.get(path) === kept) cache.delete(path);
-      return res === LOST ? null : res;
-    });
-    cache.set(path, kept);
+    cache.set(path, job);
+    void job.then(result => { if (result === LOST && cache.get(path) === job) cache.delete(path); });
     return job;
   };
 
@@ -164,7 +161,7 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
   };
 
   // ── Миниатюры ───────────────────────────────────────────────────────
-  const thumb = (path: string, url: string): HTMLButtonElement => {
+  const thumb = (path: string, url: string, remove: () => void): HTMLButtonElement => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'th-chatimg';
@@ -175,36 +172,57 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
     img.decoding = 'async';
     img.src = url;
     // Файл оказался битым — миниатюры нет, сообщение остаётся текстом.
-    img.addEventListener('error', () => {
-      const row = btn.parentElement;
-      btn.remove();
-      if (row && row.childElementCount === 0) row.remove();
-    });
+    img.addEventListener('error', remove, { once: true });
     btn.append(img);
     btn.addEventListener('click', () => openView(path, url, btn));
     return btn;
   };
 
-  const fill = async (box: HTMLElement, paths: string[]): Promise<void> => {
-    let row = box.querySelector<HTMLElement>(':scope > .th-chatimgs');
-    const missed: string[] = [];
-    // По порядку текста: следующая миниатюра ждёт предыдущую.
+  const fill = (box: HTMLElement, paths: string[]): void => {
+    const row = document.createElement('div');
+    row.className = 'th-chatimgs';
+    box.append(row);
     for (const path of paths) {
-      const url = await load(path);
-      if (disposed) return;
-      if (url === LOST) {
-        missed.push(path);
-        continue;
-      }
-      if (!url) continue;
-      if (!row) {
-        row = document.createElement('div');
-        row.className = 'th-chatimgs';
-        box.append(row);
-      }
-      row.append(thumb(path, url));
+      const item = document.createElement('div');
+      item.className = 'th-chatimg-item';
+      item.dataset.imagePath = path;
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'th-chatimg-toggle';
+      toggle.dataset.action = 'preview';
+      const name = baseName(path);
+      toggle.textContent = name;
+      const body = document.createElement('div');
+      item.append(toggle, body);
+      row.append(item);
+      let pending = false;
+      const remove = () => {
+        lost.delete(item);
+        item.remove();
+        if (!row.childElementCount) row.remove();
+      };
+      const request = async () => {
+        if (pending || body.hidden || body.firstChild || disposed) return;
+        pending = true;
+        const url = await load(path);
+        pending = false;
+        if (disposed) return;
+        if (url === LOST) { lost.set(item, request); return; }
+        lost.delete(item);
+        if (url) body.append(thumb(path, url, remove));
+        else remove();
+      };
+      const setExpanded = (expanded: boolean) => {
+        body.hidden = !expanded;
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.title = t(expanded ? 'chat.image.collapseNamed' : 'chat.image.expandNamed', { name });
+        toggle.setAttribute('aria-label', toggle.title);
+        if (expanded) void request();
+      };
+      toggle.onclick = () => setExpanded(body.hidden);
+      registerImageToggle(toggle, setExpanded);
+      setExpanded(chatImagesExpanded(host));
     }
-    if (missed.length) lost.set(box, missed);
   };
 
   const observer =
@@ -238,7 +256,7 @@ export function createChatImages(host: HTMLElement, session: string, transport: 
       if (disposed) return;
       const again = [...lost];
       lost.clear();
-      for (const [box, paths] of again) if (box.isConnected) void fill(box, paths);
+      for (const [item, request] of again) if (item.isConnected) request();
     },
     teardown() {
       disposed = true;

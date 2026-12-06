@@ -873,6 +873,9 @@ const ru: Dict = {
     },
     image: {
       open: 'Открыть картинку',
+      expand: 'Развернуть', collapse: 'Свернуть',
+      expandNamed: 'Развернуть изображение {name}', collapseNamed: 'Свернуть изображение {name}',
+      expandAll: 'Развернуть все изображения', collapseAll: 'Свернуть все изображения',
       title: 'Просмотр картинки',
       close: 'Закрыть просмотр',
     },
@@ -1888,6 +1891,9 @@ const en: Dict = {
     },
     image: {
       open: 'Open the image',
+      expand: 'Expand', collapse: 'Collapse',
+      expandNamed: 'Expand image {name}', collapseNamed: 'Collapse image {name}',
+      expandAll: 'Expand all images', collapseAll: 'Collapse all images',
       title: 'Image viewer',
       close: 'Close the viewer',
     },

@@ -466,9 +466,9 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   /** Сообщения очереди агента, отправленные не из этого чата (набраны в терминале, с
    *  другого устройства): показаны в переписке, пока экран агента их рисует. */
   const foreign = new Map<string, { msg: LocalMessage; shown: string }>();
-  const addConversationLocal = (text: string, state: LocalState): LocalMessage => {
+  const addConversationLocal = (text: string, state: LocalState, at?: number): LocalMessage => {
     const revision = conversationRevision;
-    const message = thread.addLocal(text, state);
+    const message = thread.addLocal(text, state, at);
     return {
       set: (next, opts) => {
         if (revision !== conversationRevision) return;
@@ -822,10 +822,11 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     let text:string;try{text=prepare(draft);}catch{toast(t('rich.contextLimit'),'error');return;}
     const state: LocalState = working() ? 'queued' : 'sending';
     const key = attemptKey();
-    if (!drafts?.beginAttempt(newAttempt(key, text, state, false, humanIds()))) {
+    const attempt = newAttempt(key, text, state, false, humanIds());
+    if (!drafts?.beginAttempt(attempt)) {
       toast(t('chat.composer.storageBlocked'), 'error'); return;
     }
-    const msg = addConversationLocal(text, state);
+    const msg = addConversationLocal(text, state, attempt.at);
     for (const att of [...attachments]) forget(att);
     setField('');
     closeSuggest();
@@ -1125,7 +1126,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       detachAttempt(pending.key);
       return;
     }
-    const message = addConversationLocal(pending.text, 'failed');
+    const message = addConversationLocal(pending.text, 'failed', pending.at);
     message.set('failed', { note: t('chat.composer.recovered'), actions: [
       { label: t('chat.composer.checkRetry'), run: () => void deliver(message, pending.text, pending.state, pending.over, new Set(pending.knownHumanIds), pending.key) },
       { label: t('chat.composer.toField'), run: () => { drafts?.clearAttempt(pending.key); message.remove(); restoreToField(pending.text); } },
@@ -1191,7 +1192,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       if(disposed||voice?.busy()||blocked||pickingConversation()||!connected()||sending||uploading>0||(transport.clientScope&&!transport.clientScope.write)||!text.trim())return false;
       if(new TextEncoder().encode(JSON.stringify({text})).length>60*1024)return false;
       const state: LocalState = working() ? 'queued' : 'sending';
-      const msg = addConversationLocal(text, state);
+      const msg = addConversationLocal(text, state, Date.now());
       const pending = drafts?.read().pending;
       const retry = pending?.text === text && pending.transcript === knownTranscript() ? pending : undefined;
       let accepted = false;

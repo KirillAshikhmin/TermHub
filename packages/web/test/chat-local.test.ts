@@ -70,13 +70,16 @@ describe('локальные записи переписки', () => {
   it('запись транскрипта с тем же текстом заменяет локальную без дубля', async () => {
     const chat = mountChat(host, 'work', transport);
     await flush();
-    chat.addLocal('сделай   тесты', 'queued');
+    const queuedAt = Date.UTC(2026, 11, 6, 3, 5);
+    chat.addLocal('сделай   тесты', 'queued', queuedAt);
+    expect(locals()[0]!.querySelector('time')!.dateTime).toBe(new Date(queuedAt).toISOString());
     answer = () => page([human('b', 'сделай тесты')]);
     chat.refresh();
     await flush();
     expect(locals()).toHaveLength(0);
-    const texts = [...host.querySelectorAll('.th-feed__entry--human')].map((e) => e.textContent);
+    const texts = [...host.querySelectorAll('.th-feed__entry--human > .th-feed__text')].map((e) => e.textContent);
     expect(texts).toEqual(['старое', 'сделай тесты']);
+    expect(host.querySelector<HTMLTimeElement>('[data-cursor="1:b"] time')!.dateTime).toBe(new Date(1).toISOString());
     chat.teardown();
   });
 

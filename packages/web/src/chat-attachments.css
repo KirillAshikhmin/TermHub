@@ -10,6 +10,7 @@
   overflow: hidden;
 }
 .th-feed__entry--tool:has(> .th-rich-card) { flex-wrap: wrap; }
+.th-rich-card--image { cursor: pointer; }
 .th-feed__entry--tool > .th-rich-card { flex: 1 1 100%; width: 100%; box-sizing: border-box; }
 
 .th-rich-card__header {
@@ -73,7 +74,12 @@
   white-space: nowrap;
 }
 
-.th-rich-card__actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.th-rich-card__actions { position: relative; display: flex; gap: 6px; flex-wrap: wrap; }
+.th-rich-card__actions > .th-chat-time {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 100%;
+}
 
 .th-rich-card__actions .th-btn {
   min-width: 0;
@@ -116,8 +122,11 @@
 @media (max-width: 540px) {
   .th-rich-card.th-rich-card { padding: 10px; }
   .th-rich-card__header { grid-template-columns: 36px minmax(0, 1fr); gap: 8px 10px; }
+  .th-rich-card__header { position: relative; }
+  .th-rich-card__header:has(.th-chat-time) .th-rich-card__details { padding-inline-end: 2.5rem; }
+  .th-rich-card__actions > .th-chat-time { top: 0; bottom: auto; }
   .th-rich-card__format { width: 36px; height: 42px; }
-  .th-rich-card__actions { grid-column: 2; }
+  .th-rich-card__actions { position: static; grid-column: 2; }
   .th-rich-card__actions .th-btn { min-height: 40px; padding-inline: 12px; }
   .th-rich-card .th-rich-card__status { margin-left: 46px; }
 }

@@ -5254,10 +5254,32 @@ main.th-feed {
 
 .th-chatimgs {
   display: flex;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
 }
+.th-chatimg-item { min-width: 0; max-width: 100%; }
+.th-chatimg-toggle {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 0.78rem;
+  text-align: start;
+  cursor: pointer;
+}
+.th-chatimg-toggle::before { content: '▸'; margin-inline-end: 0.4em; }
+.th-chatimg-toggle[aria-expanded='true']::before { content: '▾'; }
+.th-chatimg-toggle:hover { background: var(--bg-hover); }
+.th-chatimg-toggle:focus-visible { outline: 2px solid var(--accent); }
 .th-chatimg {
   flex: none;
   padding: 0;
@@ -5348,6 +5370,42 @@ main.th-feed--chat {
   gap: 14px;
   width: 100%;
 }
+.th-chat-time {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-dim);
+  opacity: 0.72;
+  font: 400 0.68rem/1.15 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+/* Текст обтекает часы только на первой строке. */
+.th-feed__entry--human > .th-chat-time,
+.th-feed__entry--agent > .th-chat-time,
+.th-q__body > .th-chat-time {
+  float: right;
+  margin: 0.25em 0 0 0.5rem;
+}
+.th-feed__entry--human:has(> .th-chat-time) > .th-feed__text {
+  display: inline;
+}
+.th-feed__entry--note:has(> .th-chat-time) {
+  position: relative;
+  padding-inline-end: 3rem;
+}
+.th-feed__entry--note > .th-chat-time {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 0;
+  transform: translateY(-50%);
+}
+.th-feed__entry--summary > .th-chat-time {
+  top: 8px;
+  transform: none;
+}
+.th-tool__head > .th-chat-time { order: 1; }
+.th-tool__head:has(.th-chat-time)::after { order: 2; margin-left: 0; }
 /* Реплика человека — плашка с фоном у левого края, как ответы агента: читаем слева
    направо, и короткую реплику у правого края не видно. Ширина по тексту, не шире 85%. */
 .th-feed--chat .th-feed__entry--human {
