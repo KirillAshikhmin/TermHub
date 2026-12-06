@@ -5,6 +5,7 @@ const ENTER = '\r';
 const ESC = '\x1b';
 const ARROWS = { up: '\x1b[A', down: '\x1b[B' };
 const SELECT = 'enter select · esc back';
+const RATE_LIMIT = 'Approaching rate limits';
 const EFFORT = 'enter default · s session · esc back';
 const AGENTS = '? help  esc back  ↑/↓ move  enter open  n new';
 const OPTION = /^\s*(›)?\s*(\d{1,3})\.\s+(.+)$/;
@@ -14,7 +15,8 @@ export function readCodexNative(lines: string[], raw?: readonly string[]): Nativ
   if (lines[0]?.trim().startsWith('Agent command center')) return agents(lines, raw);
   const footer = lines.at(-1)?.trim();
   if (footer !== SELECT && footer !== EFFORT) return;
-  const at = lastIndex(lines, (line) => /^(?:Select Model and Effort|Select Reasoning Level for .+|Advanced Reasoning|Update Model Permissions|Enable full access\?)$/.test(line.trim()));
+  const at = lastIndex(lines, (line) => line.trim() === RATE_LIMIT
+    || /^(?:Select Model and Effort|Select Reasoning Level for .+|Advanced Reasoning|Update Model Permissions|Enable full access\?)$/.test(line.trim()));
   if (at < 0) return;
   const title = lines[at]!.trim();
   const fullAccess = title === 'Enable full access?';
@@ -31,13 +33,18 @@ export function readCodexNative(lines: string[], raw?: readonly string[]): Nativ
   const permissions = title === 'Update Model Permissions' || fullAccess;
   if (advanced && (body !== '⚠ Consumes usage limits faster' || footer !== EFFORT)) return;
   if (fullAccess && (!body.startsWith('When Codex runs with full access,') || !body.includes('risk of data loss, leaks, or unexpected behavior.'))) return;
-  if (!advanced && !fullAccess && body) return;
+  if (title === RATE_LIMIT) {
+    const offer = /^(Switch to .+) for lower credit usage\?$/.exec(body.replace(/\s+/g, ' '));
+    if (!offer || entries.length !== 3 || entries[0]!.label !== offer[1] ||
+      entries[1]!.label !== 'Keep current model' || entries[2]!.label !== 'Keep current model (never show again)') return;
+  } else if (!advanced && !fullAccess && body) return;
   if (!advanced && !effort && footer !== SELECT) return;
   if (effort && footer === SELECT && !entries.some((entry) => entry.selected && entry.label === 'More reasoning…')) return;
   if (fullAccess && (entries.length !== 2 || entries[0]!.label !== 'Yes, continue anyway' || entries[1]!.label !== 'Cancel')) return;
 
   const command = permissions ? 'permissions' : 'model';
-  const id = fullAccess ? 'permissions-full-access' : advanced ? 'model-effort-advanced' : effort ? 'model-effort' : command;
+  const id = title === RATE_LIMIT ? 'model-rate-limit'
+    : fullAccess ? 'permissions-full-access' : advanced ? 'model-effort-advanced' : effort ? 'model-effort' : command;
   const keys: Record<string, string> = { confirm: ENTER };
   const controls: NativeSnapshot['menu']['controls'] = [{
     id: 'confirm', label: footer === EFFORT ? 'Set as default' : 'Select',

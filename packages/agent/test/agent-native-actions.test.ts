@@ -31,6 +31,28 @@ async function stamp(f: ReturnType<typeof fake>) {
 }
 
 describe('native menu actions', () => {
+  it.each([['1', 'confirm', '\r'], ['2', 'confirm', '\r'], ['3', 'confirm', '\r'], ['3', 'back', '\x1b']])('moves to rate-limit choice %s and waits for %s', async (option, control, key) => {
+    const lines = readFileSync(new URL('./fixtures/codex-rate-limit.txt', import.meta.url), 'utf8').split('\n');
+    const f = fake('idle');
+    let selected = 1;
+    const draw = () => f.set(lines.map(line =>
+      line.replace(/^[› ] (?=\d\.)/, () => Number(line[2]) === selected ? '› ' : '  ')));
+    draw();
+    f.react(input => {
+      if (input === '\x1b[B') { selected++; draw(); }
+      if (input === key) f.set(fixture('idle'));
+    });
+    const first = await stamp(f);
+    expect(f.sent).toEqual([]);
+    const picked = await sessionAct('work', { kind: 'native', stamp: first, op: 'select', option }, f.src);
+    expect(picked).toMatchObject({ ok: true, screen: { menu: 'model-rate-limit' } });
+    const moves = Array(Number(option) - 1).fill('\x1b[B');
+    expect(f.sent).toEqual(moves);
+    if (moves.length) expect(await sessionAct('work', { kind: 'native', stamp: first, op: 'control', control }, f.src)).toMatchObject({ ok: false, reason: 'stale' });
+    expect(await sessionAct('work', { kind: 'native', stamp: await stamp(f), op: 'control', control }, f.src)).toMatchObject({ ok: true, screen: { kind: 'idle' } });
+    expect(f.sent).toEqual([...moves, key]);
+  });
+
   it.each([['continue', '\r'], ['cancel', '\x1b']])('waits for the user to %s the notice after a mode switch', async (control, key) => {
     const lines = readFileSync(new URL('./fixtures/claude-auto-notice.txt', import.meta.url), 'utf8').split('\n');
     const f = fake('idle-plan', 'claude');

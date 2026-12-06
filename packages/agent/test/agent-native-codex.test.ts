@@ -11,6 +11,28 @@ const plain = (input: readonly string[]) => {
 const menu = (name: string) => readCodexNative(plain(raw(name)), raw(name));
 
 describe('Codex native menu measurements', () => {
+  it('recognizes the rate-limit offer from the screenshot and keeps both choices to stay on the current model', () => {
+    const lines = plain(readFileSync(new URL('./fixtures/codex-rate-limit.txt', import.meta.url), 'utf8').split('\n'));
+    const result = readCodexNative(lines);
+    expect(result?.menu).toMatchObject({
+      id: 'model-rate-limit', command: 'model', title: 'Approaching rate limits', body: 'Switch to gpt-6-luna for lower credit usage?',
+      entries: [
+        { key: '1', label: 'Switch to gpt-6-luna', selected: true, hint: 'Fast and affordable model for easier tasks.' },
+        { key: '2', label: 'Keep current model' },
+        { key: '3', label: 'Keep current model (never show again)', hint: 'Hide future rate limit reminders about switching models' },
+      ], canMove: true,
+    });
+    expect(result?.keys).toEqual({ confirm: '\r', back: '\x1b' });
+    const wrapped = lines.flatMap(line => line.includes('lower credit usage?')
+      ? ['  Switch to another-model for lower', '  credit usage?']
+      : line.replace('gpt-6-luna', 'another-model'));
+    expect(readCodexNative(wrapped)?.menu.entries[0]?.label).toBe('Switch to another-model');
+    expect(readCodexNative(lines.filter(line => !line.includes('3. Keep')))).toBeUndefined();
+    expect(readCodexNative(lines.map(line => line.replace('1. Switch to gpt-6-luna', '1. Switch to another-model')))).toBeUndefined();
+    expect(readCodexNative(lines.slice(0, -1))).toBeUndefined();
+    expect(readCodexNative([...lines, '', '› Ask Codex to do anything'])).toBeUndefined();
+  });
+
   it('keeps model choice separate from applying the selected effort', () => {
     const models = menu('native-model')!;
     expect(models?.menu).toMatchObject({ id: 'model', command: 'model', title: 'Select Model and Effort', canMove: true });
