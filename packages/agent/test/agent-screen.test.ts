@@ -2372,10 +2372,14 @@ describe('Codex: нумерованный список в настоящей с�
 });
 
 describe('opencode: полноэкранная рамка (снимок живой панели)', () => {
-  it('пустое поле ввода распознаётся как экран агента (нет «no input frame»)', () => {
+  it('пустое поле ввода распознаётся как экран агента, а «набранное» — пустое', () => {
     const lines = readFileSync(`${ROOT}opencode/border.txt`, 'utf8').split('\n');
     if (lines[lines.length - 1] === '') lines.pop();
     // Подвал opencode: `  ┃  Build auto · …`; строка ввода — рамка-строка над ним (пустая).
-    expect(readScreen(lines, profileOf('opencode')).kind).not.toBe('unknown');
+    // Строки разговора выглядят так же, как строка ввода, поэтому input — всегда пустой,
+    // а не знак рамки «┃» или реплика беседы.
+    const screen = readScreen(lines, profileOf('opencode'));
+    expect(screen.kind).not.toBe('unknown');
+    expect((screen as { input?: string }).input ?? '').toBe('');
   });
 });

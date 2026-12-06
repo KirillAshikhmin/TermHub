@@ -719,7 +719,9 @@ const OPENCODE: AgentProfile = {
     interrupt: '\x1b',
     modeCycle: '\t',
     newline: '\x1b\r',
-    clearInput: ['\x03'],
+    // Безопасного способа стереть строку ввода у opencode не измерено: Ctrl+C в его
+    // полноэкранном TUI может выйти из программы. Клавиш нет — и слать их неоткуда.
+    clearInput: [],
   },
   modes: [
     { id: 'build', label: 'Build' },

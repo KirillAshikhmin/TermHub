@@ -973,13 +973,19 @@ function readBox(
   const start = signs.prompt.length + 1;
   // Заглушка нарисована тусклым: это подсказка агента, а не набранный текст.
   const placeholder = head.dim.has(start);
-  const input = placeholder
+  // Рамка `border` (opencode): строки разговора выглядят так же, как строка ввода
+  // (`  ┃  текст`), и «набранное в терминале» из экрана не вычленить — текст строки ввода
+  // оказался бы знаком рамки или репликой беседы. Чат поэтому видит поле всегда пустым:
+  // вставка просто дописывает текст в строку, не пытаясь её стирать по экрану.
+  const input = signs.box === 'border'
     ? ''
-    : rows
-        .slice(box.first, box.last + 1)
-        .map((row, index) => (index === 0 ? row.text.slice(start) : row.text.slice(2)))
-        .join('\n')
-        .replace(/\s+$/u, '');
+    : placeholder
+      ? ''
+      : rows
+          .slice(box.first, box.last + 1)
+          .map((row, index) => (index === 0 ? row.text.slice(start) : row.text.slice(2)))
+          .join('\n')
+          .replace(/\s+$/u, '');
 
   let status: string | undefined;
   let elapsed: number | undefined;
