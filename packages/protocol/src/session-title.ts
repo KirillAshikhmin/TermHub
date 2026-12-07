@@ -46,10 +46,11 @@ export function titleIndicator(title: string): string {
   return m ? m[1]!.replace(/[\uFE0E\uFE0F]/gu, '') : '';
 }
 
-/** Сессией управляет Claude Code или Codex: в заголовке есть индикатор статуса. Для прочих
- *  сессий «работает ли» определяется fallback'ом по session_activity. */
+/** Сессией управляет Claude Code, Codex или opencode: в заголовке есть индикатор статуса
+ *  либо префикс opencode «OC |». Для прочих сессий «работает ли» определяется fallback'ом
+ *  по session_activity. */
 export function sessionManaged(title: string): boolean {
-  return titleIndicator(title) !== '';
+  return titleIndicator(title) !== '' || OPENCODE_TITLE_RE.test(title);
 }
 
 /** Работу сессии заголовок не называет — о ней судят по выводу панели (`session_activity`):

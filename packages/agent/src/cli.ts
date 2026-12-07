@@ -16,6 +16,7 @@ import { FileService } from './files.js';
 import { VcsService } from './vcs.js';
 import { AgentServer } from './server.js';
 import { bellSummary } from './bell-summary.js';
+import { opencodeBellProbe } from './opencode-bell.js';
 import { PushService } from './push.js';
 import { Caffeinate } from './caffeinate.js';
 import { LidAwake, sudoersInstallCommand } from './lid-awake.js';
@@ -130,6 +131,8 @@ async function runStart(): Promise<number> {
   sessions.onBell(
     (name, task) => void bellSummary(name, { socketName: TMUX_SOCKET }).then((summary) => push.notifyBell(name, task, summary)),
   );
+  // opencode сам не звонит: завершение его хода замечает детектор по базе бесед.
+  sessions.setBellProbe(opencodeBellProbe({ socketName: TMUX_SOCKET }));
   const port = await server.listen();
   sessions.startPolling();
   localRelay?.start();

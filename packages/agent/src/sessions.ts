@@ -212,6 +212,9 @@ export class SessionService {
   private readonly prevBell = new Map<string, boolean>();
   /** Последняя задача сессии (текст из брайлевого заголовка) — для тела пуша. */
   private readonly lastTask = new Map<string, string>();
+  /** Второй источник звонка для агентов, которые сами не звонят (opencode): «появился
+   *  новый завершённый ход». Зовётся только для сессий без поднятого bell-флага. */
+  private bellProbe?: (session: string, command: string) => Promise<boolean>;
   private timer?: ReturnType<typeof setInterval>;
 
   constructor(opts: { roots: string[]; socketName?: string; shell?: string; prepareClaude?: PrepareClaude }) {
@@ -461,6 +464,11 @@ export class SessionService {
     this.bellCallbacks.push(cb);
   }
 
+  /** Второй источник звонка (для агентов, которые сами bell не поднимают). */
+  setBellProbe(probe: (session: string, command: string) => Promise<boolean>): void {
+    this.bellProbe = probe;
+  }
+
   startPolling(): void {
     if (this.timer) return;
     this.timer = setInterval(() => void this.pollBell(), POLL_INTERVAL_MS);
@@ -492,6 +500,27 @@ export class SessionService {
         if (task) this.lastTask.set(s.name, task);
       }
       const prev = this.prevBell.get(s.name) ?? false;
+      if (!s.bell && this.bellProbe) {
+        // Агенты, которые сами не звонят (opencode): звонок — новый завершённый ход.
+        let hit = false;
+        try {
+          hit = await this.bellProbe(s.name, s.command);
+        } catch {
+          hit = false;
+        }
+        if (hit) {
+          // Поднимаем настоящий tmux-флаг окна: список отдаёт его вебу, а сбросит его
+          // сам tmux, когда пользователь откроет сессию (как обычный звонок).
+          await runTmux(['set-window-option', '-t', `=${s.name}:`, 'window_bell_flag', 'on'], {
+            socketName: this.socketName,
+          }).catch(() => undefined);
+          const task =
+            this.lastTask.get(s.name) ?? (sessionManaged(s.title) ? sessionTitleText(s.title) : '');
+          for (const cb of this.bellCallbacks) cb(s.name, task);
+          this.prevBell.set(s.name, true);
+          continue;
+        }
+      }
       if (s.bell && !prev) {
         // Название беседы: запомненное за работой, а нет его — то, что стоит за индикатором
         // сейчас. Claude Code 2.1.322+ держит «✳» и во время работы, «работающим» заголовок

@@ -421,6 +421,43 @@ describe('SessionService.onBell — переход false→true', () => {
 
     svc.stopPolling();
   });
+
+  it('агент, который сам не звонит: probe поднимает флаг и эмитит звонок', async () => {
+    vi.useFakeTimers();
+    let hit = false;
+    const setWindow = vi.fn();
+    stubTmux((args) => {
+      if (args.includes('list-sessions')) return { stdout: 'main\t/p\t1\t0\tOC | Задача\n' };
+      if (args.includes('list-panes')) return { stdout: 'main\topencode\t0\n' };
+      if (args.includes('set-window-option')) {
+        setWindow(args);
+        return {};
+      }
+      return {};
+    });
+    const svc = new SessionService({ roots: ['/tmp'], socketName: 'termhub-test-u' });
+    const probe = vi.fn(async () => hit);
+    svc.setBellProbe(probe);
+    const cb = vi.fn();
+    svc.onBell(cb);
+    svc.startPolling();
+
+    await vi.advanceTimersByTimeAsync(2000); // poll1: probe false — тихо, флаг не тронут
+    expect(cb).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledWith('main', 'opencode');
+    expect(setWindow).not.toHaveBeenCalled();
+
+    hit = true;
+    await vi.advanceTimersByTimeAsync(2000); // poll2: probe true → флаг + эмит
+    expect(setWindow).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith('main', 'Задача');
+
+    hit = false;
+    await vi.advanceTimersByTimeAsync(2000); // poll3: probe уже false — дубля нет
+    expect(cb).toHaveBeenCalledTimes(1);
+    svc.stopPolling();
+  });
 });
 
 describe('pickFreeName — свободное имя с числовым суффиксом', () => {
