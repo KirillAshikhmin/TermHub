@@ -22,7 +22,9 @@ export interface NativeSnapshot {
 export const NATIVE_SLASH: Record<AgentId, Partial<Record<NativeCommand, string>>> = {
   codex: { model: 'model', permissions: 'permissions', new: 'new', fork: 'fork', status: 'status', tasks: 'agents', mcp: 'mcp' },
   claude: { model: 'model', permissions: 'permissions', new: 'clear', fork: 'branch', status: 'status', usage: 'usage', context: 'context', tasks: 'tasks', rewind: 'rewind', mcp: 'mcp' },
-  opencode: { model: 'model', permissions: 'permissions', new: 'new', fork: 'fork', status: 'status', tasks: 'tasks', mcp: 'mcp' },
+  // opencode нет: его нативные меню не измерены, и слэш-команды идут обычным текстом —
+  // TUI opencode сам открывает по ним меню. Своих панелей чат для него не рисует.
+  opencode: {},
 };
 
 export function nativeCommand(agent: AgentId, text: string): NativeCommand | undefined {

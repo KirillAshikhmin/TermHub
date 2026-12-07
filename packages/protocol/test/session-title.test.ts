@@ -93,6 +93,12 @@ describe('session-title — что индикатором НЕ считаетс�
     expect(sessionWorking(HALF_LEFT)).toBe(true);
   });
 
+  it('префикс opencode «OC |» в имя сессии не входит', () => {
+    expect(sessionTitleText('OC | Режим чата opencode')).toBe('Режим чата opencode');
+    expect(sessionTitleText('OC|Сборка')).toBe('Сборка');
+    expect(sessionTitleText('Свой заголовок')).toBe('Свой заголовок');
+  });
+
   it('пустой заголовок ничего не ломает', () => {
     expect(sessionWorking('')).toBe(false);
     expect(sessionManaged('')).toBe(false);

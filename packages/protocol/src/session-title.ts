@@ -18,6 +18,9 @@ const WAITING = '\u2733'; // ✳
  * После префикса Codex добавляет thread-title через ` | `. */
 const CODEX_WAITING_RE = /^\s*(\[\s[!.]\s\])\s*Action Required(?:\s*\|\s*)?/u;
 
+/** opencode ставит перед названием потока свой префикс «OC |» — в имя сессии он не входит. */
+const OPENCODE_TITLE_RE = /^\s*OC\s*\|\s*/u;
+
 /**
  * Ведущий индикатор: подряд идущие символы-знаки (категории So и Sm) до пробела.
  *
@@ -73,5 +76,5 @@ export function sessionWaiting(title: string): boolean {
  *  (точкой активности), дублировать его в имени незачем. Пустая строка, если
  *  заголовок состоял из одного индикатора либо отсутствует. */
 export function sessionTitleText(title: string): string {
-  return title.replace(CODEX_WAITING_RE, '').replace(INDICATOR_RE, '').trim();
+  return title.replace(CODEX_WAITING_RE, '').replace(INDICATOR_RE, '').replace(OPENCODE_TITLE_RE, '').trim();
 }

@@ -742,7 +742,9 @@ async function prompt(ctx: Ctx, action: Extract<ChatAction, { kind: 'prompt' }>)
     );
   }
   await ctx.src.paste(ctx.session, text, ctx.pane);
-  const typed = await until(ctx, (s) => atInput(s) && !!s.input);
+  // У рамки `border` (opencode) строки разговора неотличимы от строки ввода, и `input`
+  // всегда пуст: вставку подтверждает сам экран — агент остался у строки ввода.
+  const typed = await until(ctx, (s) => atInput(s) && (profile.screen.box === 'border' || !!s.input));
   if (!typed.met) {
     // Экран после вставки не узнан: стирать по нему нечем, вслепую клавиши не идут.
     const left = profile.keys.queue !== undefined && screen.kind === 'working' && !atInput(typed.screen);
