@@ -2,9 +2,11 @@ export type VoiceAgent = 'claude' | 'codex';
 export type VoiceProvider = VoiceAgent | 'deepseek';
 export function voiceProviderFor(agent: string | undefined, model: string | undefined): VoiceProvider | undefined {
   if (agent === 'codex') return 'codex';
-  if (agent !== 'claude' || !model) return undefined;
+  if (!model) return undefined;
+  // Провайдер транскрипции DeepSeek не привязан к агенту: Claude и opencode с моделью
+  // DeepSeek распознаются одинаково (ключ — DEEPSEEK_API_KEY / настройки DeepSeek).
   if (/^deepseek\b/i.test(model)) return 'deepseek';
-  if (/^(?:claude|sonnet|opus|haiku|fable)\b/i.test(model)) return 'claude';
+  if (agent === 'claude' && /^(?:claude|sonnet|opus|haiku|fable)\b/i.test(model)) return 'claude';
   return undefined;
 }
 export type VoiceLanguage = 'ru' | 'en';

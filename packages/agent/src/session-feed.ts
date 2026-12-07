@@ -36,6 +36,7 @@ import {
   type TranscriptResult,
 } from './agent-transcript.js';
 import { readOpencodeFeed } from './opencode-feed.js';
+import { readOpencodeUsage } from './opencode-usage.js';
 import { findSessionId, isExistingSessionName, isSessionEndedError, SESSION_ID_FORMAT } from './tmux-session.js';
 import { runTmux } from './tmux-run.js';
 import {
@@ -140,8 +141,10 @@ export async function sessionUsage(
   const [located, memory] = await Promise.all([locate(session, src), src.memory(session)]);
   const withMemory = (result: UsageResult): UsageResult => (memory === undefined ? result : { ...result, memory });
   if (!located.ok) return withMemory(located);
-  if (located.found.agent === 'opencode')
-    return withMemory(fail('unknown-format', 'usage is not available for opencode sessions'));
+  if (located.found.agent === 'opencode') {
+    if (!located.found.session) return withMemory(fail('no-transcript', `resolver named no opencode session for pane ${located.pane}`));
+    return withMemory(await readOpencodeUsage(located.file, located.found.session, now));
+  }
   const usage = await readUsage(located.file, located.found.agent, now);
   if (!usage.ok || located.found.agent !== 'codex') return withMemory(usage);
   // Проверки Guardian — отдельные потоки: их расход едет рядом, а не в сумме беседы. Сбой

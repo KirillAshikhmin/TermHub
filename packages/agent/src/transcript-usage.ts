@@ -12,6 +12,7 @@
 import fsp from 'node:fs/promises';
 
 import { profileOf } from './agent-profiles.js';
+import type { AgentKind } from './agent-transcript.js';
 import type { FeedFailure, FileAgent } from './transcript-feed.js';
 
 export interface UsageTotals {
@@ -30,7 +31,8 @@ export interface UsageTotals {
 
 export interface UsagePage {
   ok: true;
-  agent: FileAgent;
+  /** `opencode` — расход, собранный из базы бесед, а не из файла. */
+  agent: AgentKind;
   total: UsageTotals;
   today: UsageTotals;
   /** Первая и последняя метка времени беседы, epoch ms; ноль — меток не было. */
