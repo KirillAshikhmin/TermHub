@@ -2382,4 +2382,18 @@ describe('opencode: полноэкранная рамка (снимок живо
     expect(screen.kind).not.toBe('unknown');
     expect((screen as { input?: string }).input ?? '').toBe('');
   });
+
+  it('модель и режим читаются из строки состояния', () => {
+    const lines = [
+      '  ┃  разговор',
+      '  ┃',
+      '  ┃',
+      '  ┃  Build auto · DeepSeek V4 Pro DeepSeek · max',
+      '  ╹▀▀▀▀▀▀▀',
+      '   esc interrupt  ctrl+p commands',
+    ];
+    const screen = readScreen(lines, profileOf('opencode'));
+    expect((screen as { model?: string }).model).toBe('DeepSeek V4 Pro DeepSeek');
+    expect((screen as { mode?: string }).mode).toBe('build');
+  });
 });

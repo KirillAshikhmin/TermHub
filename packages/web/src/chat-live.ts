@@ -939,6 +939,12 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   };
 
   const changeModel = async (): Promise<void> => {
+    // opencode: меню моделей открывает сам TUI по `/model` — чат шлёт команду текстом, как
+    // человек; нативного меню для него нет, и экран после открытия неизвестен (не ошибка).
+    if (state?.agent === 'opencode') {
+      await ui({ kind: 'prompt', text: '/model', key: commandKey() });
+      return;
+    }
     const res = await ui(state?.nativeCommands?.includes('model')
       ? { kind: 'command', command: 'model', key: commandKey() } : { kind: 'model', to: '' });
     if (res?.ok && res.screen.kind !== 'menu' && state) {

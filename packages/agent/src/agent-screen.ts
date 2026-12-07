@@ -1084,7 +1084,7 @@ function readBox(
   // Ожидание фоновых агентов работой само не считается: ход агента окончен, строка
   // ввода принимает запрос сразу; работу называют строка работы и подвал.
   const working = status !== undefined || signs.working?.test(box.footer) === true;
-  const model = modelOf(box.items, profile);
+  const model = modelOf(box.items, profile) ?? modelFromFooter(box.footer, profile);
   const mode = modeOf(box.footer, profile, model !== undefined || busy !== undefined || ready);
   const invite = pendingOf(rows, box, profile);
   if (invite) seen.invite = invite;
@@ -1212,4 +1212,11 @@ function modeOf(footer: string, profile: AgentProfile, stated: boolean): string 
   if (named) return named.id;
   if (!stated) return undefined;
   return profile.modes.find((mode) => !mode.sign)?.id;
+}
+
+/** Модель из подвала (`modelLine` профиля) — для агентов, у которых модели в подвале,
+ *  а не пунктами строки состояния. */
+function modelFromFooter(footer: string, profile: AgentProfile): string | undefined {
+  const found = profile.screen.modelLine?.exec(footer);
+  return found?.[1]?.trim() || undefined;
 }
