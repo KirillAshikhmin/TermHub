@@ -58,6 +58,19 @@ function base64Size(data: string): number | undefined {
   return data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
 }
 
+/** Картинка по расширению имени — тот же список, что у экрана веба (`chat-rich-content`). */
+const IMAGE_NAME_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#]|$)/i;
+
+/** Блок `data:`-URI с base64-телом: медиа-тип и сами байты. */
+function dataUri(value: unknown): { mime: string; data: string } | undefined {
+  if (typeof value !== 'string') return undefined;
+  const comma = value.indexOf(',');
+  if (comma <= 0 || comma >= 160 || !/^data:[\w.+-]+\/[\w.+-]+;base64,/.test(value.slice(0, comma + 1))) return undefined;
+  const mediaType = mime(value.slice(5, comma - 7));
+  if (!mediaType) return undefined;
+  return { mime: mediaType, data: value.slice(comma + 1) };
+}
+
 /** Порядок обхода общий для страницы и чтения байтов, номера не зависят от фильтрации. */
 function assetsOf(value: unknown): RecordAsset[] {
   const out: RecordAsset[] = [];
@@ -80,10 +93,10 @@ function assetsOf(value: unknown): RecordAsset[] {
     const rawUri = b.image_url ?? b.url ?? b.uri ?? resource?.uri ?? source?.url;
     let mediaType = mime(b.mimeType ?? b.mime_type ?? source?.media_type ?? resource?.mimeType);
     if (typeof rawUri === 'string' && rawUri.startsWith('data:')) {
-      const comma = rawUri.indexOf(',');
-      if (comma > 0 && comma < 160 && /^data:[\w.+-]+\/[\w.+-]+;base64,/.test(rawUri.slice(0, comma + 1))) {
-        mediaType = mime(rawUri.slice(5, comma - 7));
-        data = rawUri.slice(comma + 1);
+      const embedded = dataUri(rawUri);
+      if (embedded) {
+        mediaType = embedded.mime;
+        data = embedded.data;
       }
     }
     const kind = mediaType ? assetKind(mediaType) : type?.includes('image') ? 'image' : type?.includes('audio') ? 'audio' : type === 'video' ? 'video' : 'resource';
@@ -117,6 +130,72 @@ function assetsOf(value: unknown): RecordAsset[] {
   };
   walk(value);
   return out;
+}
+
+/** Вложения одного вызова opencode: блоки `file` его `state.content`. Берутся только
+ *  картинки — по расширению имени файла или пути ввода; тип уточняет mime блока. Байты —
+ *  data URI блока; без него остаётся путь файла, который прочитает служба файлов хоста.
+ *  Номера вложений общие на всё сообщение (`start` продолжает список прежних вызовов) —
+ *  по этим номерам байты отдаёт `readOpencodeAsset`. */
+export function opencodePartAssets(input: unknown, content: unknown, start = 0): RecordAsset[] {
+  const out: RecordAsset[] = [];
+  if (!Array.isArray(content)) return out;
+  const arg = rec(input);
+  const inputPath = path(arg?.path);
+  let index = start;
+  for (const item of content.slice(0, 512)) {
+    const b = rec(item);
+    if (!b || b.type !== 'file') continue;
+    const name = text(b.name, 256) ?? (inputPath ? text(inputPath.split('/').at(-1), 256) : undefined);
+    // Признак картинки — расширение: так же её узнаёт экран веба.
+    if (!IMAGE_NAME_RE.test(name ?? '') && !IMAGE_NAME_RE.test(inputPath ?? '')) continue;
+    const embedded = dataUri(b.uri);
+    const asset: RichAsset = { kind: 'image' };
+    if (name) asset.name = name;
+    if (embedded) asset.mime = embedded.mime;
+    else {
+      const mediaType = mime(b.mime);
+      if (mediaType) asset.mime = mediaType;
+    }
+    const part: RecordAsset = { asset, index: index++ };
+    if (embedded) {
+      const size = base64Size(embedded.data);
+      if (size === undefined) asset.unavailable = 'invalid';
+      else {
+        asset.size = size;
+        if (size > RICH_ASSET_LIMIT) asset.unavailable = 'too-large';
+        else {
+          asset.ref = { cursor: '', index: part.index };
+          part.encoded = embedded.data;
+        }
+      }
+    } else if (inputPath) {
+      asset.path = inputPath;
+    } else {
+      asset.unavailable = 'unsupported';
+    }
+    out.push(part);
+    if (out.length >= MAX_ASSETS) break;
+  }
+  return out;
+}
+
+/** Картинки ответа opencode — по одной группе на вызов. `fromOpencode` раздаёт группы
+ *  записям вызовов в порядке их следования, `readOpencodeAsset` тем же обходом находит
+ *  байты по номеру. */
+export function opencodeAssets(content: unknown): RecordAsset[][] {
+  const groups: RecordAsset[][] = [];
+  if (!Array.isArray(content)) return groups;
+  let index = 0;
+  for (const item of content.slice(0, 512)) {
+    const part = rec(item);
+    if (!part || part.type !== 'tool' || !text(part.name, 64)) continue;
+    const state = rec(part.state);
+    const found = opencodePartAssets(state?.input, state?.content, index);
+    groups.push(found);
+    index += found.length;
+  }
+  return groups;
 }
 
 function status(value: unknown): RichTaskStatus | undefined {

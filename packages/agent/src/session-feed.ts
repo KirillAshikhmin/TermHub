@@ -35,7 +35,7 @@ import {
   type CodexMeta,
   type TranscriptResult,
 } from './agent-transcript.js';
-import { readOpencodeFeed } from './opencode-feed.js';
+import { readOpencodeFeed, readOpencodeAsset } from './opencode-feed.js';
 import { readOpencodeUsage } from './opencode-usage.js';
 import { findSessionId, isExistingSessionName, isSessionEndedError, SESSION_ID_FORMAT } from './tmux-session.js';
 import { runTmux } from './tmux-run.js';
@@ -191,7 +191,14 @@ export async function sessionAsset(session: string, cursor: string, index: numbe
   const located = await locate(session, src);
   if (!located.ok) return located;
   const { found, file } = located;
-  if (found.agent === 'opencode') return fail('unknown-format', 'embedded assets are not available for opencode sessions');
+  if (found.agent === 'opencode') {
+    if (!found.session) return fail('no-transcript', `resolver named no opencode session for pane ${located.pane}`);
+    try {
+      return await readOpencodeAsset(file, found.session, cursor, index, offset);
+    } catch {
+      return fail('lookup-failed', 'embedded asset is unavailable');
+    }
+  }
   try {
     const first = await readAsset(file, found.agent, cursor, index, offset);
     if (first.ok || first.reason !== 'cursor-stale') return first;

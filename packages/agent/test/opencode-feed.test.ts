@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readOpencodeFeed } from '../src/opencode-feed.js';
+import { readOpencodeAsset, readOpencodeFeed } from '../src/opencode-feed.js';
 import type { FeedFailure, FeedPage } from '../src/transcript-feed.js';
 
 const SES = 'ses_e7c66b880ffeW0WgHzxxkjpRh7';
@@ -310,5 +310,81 @@ describe('readOpencodeFeed: отказы', () => {
     expect(r.entries).toEqual([]);
     expect(r.bof).toBe(true);
     expect(r.eof).toBe(true);
+  });
+});
+
+describe('readOpencodeFeed: картинки вызовов', () => {
+  // 8×8 PNG с живой базы: read /tmp/vision-test.png.
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGNgYPiPHSHzcKkZPBIA/Rw/wcSSKjUAAAAASUVORK5CYII=';
+  const PNG_BYTES = Buffer.from(PNG, 'base64');
+  const fileBlock = (uri: string | undefined, name: string, mime: string) => ({ type: 'file', ...(uri ? { uri } : {}), mime, name });
+  const answerParts = (seq: number, parts: unknown[]): Msg => ({
+    type: 'assistant',
+    seq,
+    data: { time: { created: T0 + seq, completed: T0 + seq + 10 }, content: parts },
+  });
+  const toolPart = (id: string, name: string, input: Record<string, unknown>, content: unknown[]) => ({
+    type: 'tool', id, name, state: { status: 'completed', input, content },
+  });
+
+  it('блок file с картинкой — вложение вызова; без расширения картинки вложений нет', async () => {
+    const file = db('assets', [
+      user(4, 'прочитай картинку'),
+      answerParts(6, [
+        toolPart('a', 'read', { path: '/tmp/vision-test.png' }, [fileBlock(`data:image/png;base64,${PNG}`, '/tmp/vision-test.png', 'image/png')]),
+        toolPart('b', 'read', { path: '/tmp/notes.txt' }, [{ type: 'text', text: '…' }]),
+        toolPart('c', 'execute', { command: 'shot' }, [fileBlock(`data:image/jpeg;base64,${PNG}`, 'screenshot.jpeg', 'image/jpeg')]),
+      ]),
+    ]);
+    const r = page(await readOpencodeFeed(file, SES));
+    const tools = r.entries.filter((e) => e.kind === 'tool');
+    expect(tools.map((e) => e.text)).toEqual(['read /tmp/vision-test.png', 'read /tmp/notes.txt', 'execute shot']);
+    expect(tools[0].assets).toMatchObject([{ kind: 'image', name: '/tmp/vision-test.png', mime: 'image/png', size: PNG_BYTES.length }]);
+    expect(tools[0].assets?.[0].ref).toEqual({ cursor: `${SES}:6`, index: 0 });
+    expect(tools[1].assets).toBeUndefined();
+    // Номера общие на всё сообщение: вторая картинка продолжает список.
+    expect(tools[2].assets?.[0]).toMatchObject({ kind: 'image', mime: 'image/jpeg', size: PNG_BYTES.length });
+    expect(tools[2].assets?.[0].ref).toEqual({ cursor: `${SES}:6`, index: 1 });
+  });
+
+  it('блок file без data URI — вложение с путём файла', async () => {
+    const file = db('assets-path', [
+      user(4, 'смотри'),
+      answerParts(6, [
+        toolPart('a', 'read', { path: '/tmp/vision-test.png' }, [fileBlock(undefined, '/tmp/vision-test.png', 'image/png')]),
+        toolPart('b', 'read', { path: '/tmp/data.bin' }, [fileBlock(undefined, '/tmp/data.bin', 'application/octet-stream')]),
+      ]),
+    ]);
+    const r = page(await readOpencodeFeed(file, SES));
+    const tools = r.entries.filter((e) => e.kind === 'tool');
+    expect(tools[0].assets).toMatchObject([{ kind: 'image', name: '/tmp/vision-test.png', path: '/tmp/vision-test.png' }]);
+    expect(tools[1].assets).toBeUndefined();
+  });
+
+  it('байты вложения отдаёт readOpencodeAsset кусками по курсору строки', async () => {
+    const file = dbWithParts('assets-parts', [user(4, 'прочитай'), answer(6, [])], [
+      { seq: 6, ordinal: 0, type: 'tool', data: toolPart('a', 'read', { path: '/tmp/vision-test.png' }, [fileBlock(`data:image/png;base64,${PNG}`, '/tmp/vision-test.png', 'image/png')]) },
+      { seq: 6, ordinal: 1, type: 'text', data: { type: 'text', text: 'Готово' } },
+    ]);
+    const r = page(await readOpencodeFeed(file, SES));
+    const tool = r.entries.find((e) => e.kind === 'tool')!;
+    expect(tool.assets?.[0].ref).toEqual({ cursor: `${SES}:6`, index: 0 });
+
+    const whole = await readOpencodeAsset(file, SES, `${SES}:6`, 0, 0);
+    if (!whole.ok) throw new Error(`expected ok: ${JSON.stringify(whole)}`);
+    expect(whole).toMatchObject({ mime: 'image/png', size: PNG_BYTES.length, offset: 0, eof: true });
+    expect(whole.data).toBe(PNG);
+
+    // Кусок со смещением: декодируется нужная область.
+    const mid = await readOpencodeAsset(file, SES, `${SES}:6`, 0, 6);
+    if (!mid.ok) throw new Error(`expected ok: ${JSON.stringify(mid)}`);
+    expect(mid).toMatchObject({ offset: 6, eof: true });
+    expect(mid.data).toBe(PNG_BYTES.subarray(6).toString('base64'));
+
+    // За концом — отказ; чужие курсор, номер и база — свои отказы.
+    expect(await readOpencodeAsset(file, SES, `${SES}:6`, 0, whole.size + 1)).toMatchObject({ ok: false, reason: 'invalid-request' });
+    expect(await readOpencodeAsset(file, SES, `${SES}:6`, 3, 0)).toMatchObject({ ok: false, reason: 'asset-unavailable' });
+    expect(await readOpencodeAsset(file, SES, `${OTHER}:6`, 0, 0)).toMatchObject({ ok: false, reason: 'cursor-stale' });
+    expect(await readOpencodeAsset(path.join(dir, 'missing-assets.db'), SES, `${SES}:6`, 0, 0)).toMatchObject({ ok: false, reason: 'no-transcript' });
   });
 });

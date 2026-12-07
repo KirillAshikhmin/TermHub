@@ -27,7 +27,7 @@ import type { CodexQuestionReply, ToolDetail } from '@termhub/protocol/chat';
 import { RICH_ASSET_CHUNK, type AssetChunkResult, type RichActivity, type RichAsset, type RichSource } from '@termhub/protocol/rich';
 
 import type { AgentKind, FailureReason } from './agent-transcript.js';
-import { richRecord, richText, RICH_RECORD_LIMIT } from './transcript-rich.js';
+import { richRecord, richText, opencodeAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
 
 /** Агенты, чья беседа — файл строк JSON: его и читает `readFeed`. */
 export type FileAgent = Exclude<AgentKind, 'opencode'>;
@@ -1305,6 +1305,10 @@ export function fromOpencode(type: string, data: string, id: string, parts?: Arr
   if (type === 'assistant') {
     const out: FeedEntry[] = [];
     const content = parts && parts.length > 0 ? parts : (Array.isArray(rec.content) ? rec.content : []);
+    // Картинки вызовов — группами в порядке самих вызовов: по ним вложения раздаются
+    // записям, а номера остаются общими на сообщение для чтения байтов.
+    const richGroups = opencodeAssets(content);
+    let rich = 0;
     for (const item of content) {
       if (item === null || typeof item !== 'object') continue;
       const part = item as Record<string, unknown>;
@@ -1313,7 +1317,11 @@ export function fromOpencode(type: string, data: string, id: string, parts?: Arr
       else if (part.type === 'reasoning' && text.trim()) out.push(make(base, out.length, 'thinking', text));
       else if (part.type === 'tool' && str(part.name)) {
         const state = (part.state ?? undefined) as Record<string, unknown> | undefined;
-        out.push(tool(base, out.length, str(part.name), argOf(state?.input)));
+        const entry = tool(base, out.length, str(part.name), argOf(state?.input));
+        const assets = richGroups[rich];
+        if (assets?.length) entry.assets = assets.map((p) => p.asset);
+        out.push(entry);
+        rich += 1;
       }
     }
     const error = errorText(rec.error);

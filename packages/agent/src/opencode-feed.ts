@@ -14,7 +14,9 @@
 // уже история и читается как есть.
 
 import type { DatabaseSync } from 'node:sqlite';
+import { RICH_ASSET_CHUNK, type AssetChunkResult } from '@termhub/protocol/rich';
 import { isSchemaError, opencodeDbExists, openOpencodeDb } from './opencode-db.js';
+import { opencodeAssets } from './transcript-rich.js';
 import {
   fromOpencode,
   limitOf,
@@ -31,11 +33,30 @@ import {
 const BATCH = 100;
 
 const LAST_SQL = 'SELECT seq, type, data, id FROM session_message WHERE session_id = ? ORDER BY seq DESC LIMIT 1';
+const ROW_SQL = 'SELECT type, data, id FROM session_message WHERE session_id = ? AND seq = ?';
 const PART_SQL = 'SELECT data FROM session_part WHERE message_id = ? ORDER BY ordinal';
 const BACK_SQL =
   'SELECT seq, type, data, id FROM session_message WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?';
 const FWD_SQL =
   'SELECT seq, type, data, id FROM session_message WHERE session_id = ? AND seq >= ? AND seq < ? ORDER BY seq ASC LIMIT ?';
+
+/** Части ответа по сообщению (схема ≥2.4); таблицы нет (2.2) — пусто. */
+function partReader(conn: DatabaseSync): ((id: string) => Array<Record<string, unknown>>) | null {
+  try {
+    if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'").get()) return null;
+    const stmt = conn.prepare(PART_SQL);
+    return (id: string) => {
+      const rows = stmt.all(id) as Array<{ data: string }>;
+      const out: Array<Record<string, unknown>> = [];
+      for (const r of rows) {
+        try { out.push(JSON.parse(r.data)); } catch {}
+      }
+      return out;
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** Строка беседы, разобранная в записи ленты. */
 interface Row {
@@ -84,22 +105,7 @@ function page(conn: DatabaseSync, session: string, opts: FeedOptions): FeedPage 
   // Части ответа (текст, мышление, вызов) у opencode ≥2.4 лежат в `session_part`, а не в теле
   // `session_message` (там `content` пуст). У старой схемы (2.2) таблицы нет — тогда части
   // внутри строки, и запрос просто не выполняется.
-  const partStmt = (() => {
-    try {
-      return conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'").get() ? conn.prepare(PART_SQL) : null;
-    } catch {
-      return null;
-    }
-  })();
-  const partsOf = (id: string): Array<Record<string, unknown>> => {
-    if (!partStmt) return [];
-    const rows = partStmt.all(id) as Array<{ data: string }>;
-    const out: Array<Record<string, unknown>> = [];
-    for (const r of rows) {
-      try { out.push(JSON.parse(r.data)); } catch {}
-    }
-    return out;
-  };
+  const partsOf = partReader(conn) ?? (() => []);
   const parseRow = (r: Record<string, unknown>): Row => parse(r, partsOf(String(r.id)));
   const raw = opts.around ?? opts.before ?? opts.after;
   const at = raw === undefined ? end : cursorOf(raw, session, end);
@@ -228,7 +234,11 @@ function take(
   for (const row of kept) {
     if (row.broken) skipped += 1;
     // Курсор записи — её строка: у всех записей строки он общий, как в файловой ленте.
-    for (const entry of row.entries) entry.cursor = cursor(session, row.seq);
+    for (const entry of row.entries) {
+      entry.cursor = cursor(session, row.seq);
+      // Вложение читается по курсору строки: номер вложения — общий в сообщении.
+      for (const asset of entry.assets ?? []) if (asset.ref) asset.ref.cursor = entry.cursor;
+    }
     entries.push(...row.entries);
   }
   return {
@@ -242,4 +252,62 @@ function take(
 
 function fail(reason: FeedFailure['reason'], detail: string): FeedFailure {
   return { ok: false, reason, detail };
+}
+
+/** Байты вложения беседы opencode. Курсор — `<беседа>:<seq>`, индекс — общий номер
+ *  картинки в сообщении (тот же список, что `fromOpencode` раздал записям ленты). Строка
+ *  читается заново, data URI декодируется по нужной области — как `readAsset` файловой
+ *  ленты. Не бросает: сбой — отказ в форме протокола. */
+export async function readOpencodeAsset(
+  db: string,
+  session: string,
+  cursor: string,
+  index: number,
+  offset = 0,
+): Promise<AssetChunkResult> {
+  const fail = (reason: string, detail: string): AssetChunkResult => ({ ok: false, reason, detail });
+  if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0)
+    return fail('invalid-request', 'asset index and offset must be non-negative safe integers');
+  const seq = cursorOf(cursor, session, Number.MAX_SAFE_INTEGER);
+  if (seq === null) return fail('cursor-stale', `asset cursor ${cursor} is not from opencode session ${session}`);
+  let conn: DatabaseSync;
+  try {
+    if (!(await opencodeDbExists(db))) return fail('no-transcript', `no opencode database ${db}`);
+    conn = await openOpencodeDb(db);
+  } catch (err) {
+    return fail('lookup-failed', `cannot open ${db}: ${String(err)}`);
+  }
+  try {
+    const row = conn.prepare(ROW_SQL).get(session, seq) as { type: string; data: string; id: string } | undefined;
+    if (!row) return fail('cursor-stale', 'asset record is unavailable');
+    const parts = (partReader(conn) ?? (() => []))(row.id);
+    let raw: unknown;
+    try { raw = JSON.parse(row.data); } catch { return fail('cursor-stale', 'asset record is unreadable'); }
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
+      return fail('cursor-stale', 'asset record is unreadable');
+    const content = parts.length > 0 ? parts : (Array.isArray((raw as Record<string, unknown>).content) ? (raw as Record<string, unknown>).content : []);
+    const part = opencodeAssets(content).flat().find((p) => p.index === index);
+    if (!part) return fail('asset-unavailable', 'asset index is unavailable');
+    if (part.asset.unavailable) return fail(part.asset.unavailable, 'asset is unavailable');
+    if (!part.asset.ref || part.encoded === undefined) return fail('asset-unavailable', 'asset has no embedded bytes');
+    const size = part.asset.size!;
+    if (offset > size) return fail('invalid-request', 'asset offset is beyond its end');
+    const end = Math.min(size, offset + RICH_ASSET_CHUNK);
+    // Декодируется только нужная область; начало base64 выравнивается на тройку байтов.
+    const first = Math.floor(offset / 3) * 3;
+    const encoded = part.encoded.slice(first / 3 * 4, Math.ceil(end / 3) * 4);
+    const chunk = Buffer.from(encoded, 'base64').subarray(offset - first, end - first);
+    return {
+      ok: true,
+      mime: part.asset.mime ?? 'application/octet-stream',
+      size,
+      offset,
+      data: chunk.toString('base64'),
+      eof: end === size,
+    };
+  } catch {
+    return fail('lookup-failed', 'asset could not be read');
+  } finally {
+    conn.close();
+  }
 }
