@@ -2396,4 +2396,38 @@ describe('opencode: полноэкранная рамка (снимок живо
     expect((screen as { model?: string }).model).toBe('DeepSeek V4 Pro DeepSeek');
     expect((screen as { mode?: string }).mode).toBe('build');
   });
+
+  it('работа без спиннера узнаётся по «esc interrupt» в полосе под рамкой', () => {
+    // Стриминг: строки «⠹ Thinking…» над вводом нет, но нижняя полоса показывает, что ход
+    // идёт и его можно прервать. Раньше такой экран чат называл «Ждёт ввода».
+    const lines = [
+      '  ┃  разговор',
+      '  ┃',
+      '  ┃',
+      '  ┃  Build auto · DeepSeek V4 Pro DeepSeek · max',
+      '  ╹▀▀▀▀▀▀▀',
+      '   ⬝⬝⬝⬝⬝⬝ esc interrupt  158.5K (15%) · $1.85  ctrl+p commands',
+    ];
+    const screen = readScreen(lines, profileOf('opencode'));
+    expect(screen.kind).toBe('working');
+    expect((screen as { status?: string }).status).toBeUndefined();
+  });
+
+  it('полоса с каталогом и клавишами без «esc interrupt» — ход окончен', () => {
+    const lines = [
+      '  ┃  разговор',
+      '  ┃',
+      '  ┃',
+      '  ┃  Build auto · DeepSeek V4 Pro DeepSeek · max',
+      '  ╹▀▀▀▀▀▀▀',
+      '  ~/projects/deepseek  8.3K (4%)  ctrl+p commands',
+    ];
+    const screen = readScreen(lines, profileOf('opencode'));
+    expect(screen.kind).toBe('idle');
+  });
+
+  it('живой снимок: «esc interrupt» в полосе — работа, а подпись внизу экрана — не признак', () => {
+    const screen = readScreen(shot('opencode', 'border'), profileOf('opencode'));
+    expect(screen.kind).toBe('working');
+  });
 });

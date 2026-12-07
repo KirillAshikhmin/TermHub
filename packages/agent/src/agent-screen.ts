@@ -55,6 +55,9 @@ interface Box {
   items: string[];
   /** Строки подвала по одной. */
   lines: string[];
+  /** Полоса под низом рамки `border` (opencode): каталог, клавиши, признак работы.
+   *  В подвал она не входит — тот сверяется со строкой состояния над низом рамки. */
+  bar?: string[];
 }
 
 /** Сколько строк над вариантами может занимать шапка диалога (команда, правка). */
@@ -901,7 +904,19 @@ function borderBox(rows: Row[], last: number, profile: AgentProfile): Box | stri
   if (!startsInput(rows[inputLine]!.text, signs.prompt, signs.promptFloat)) return 'no input frame';
   // Подвал — строка состояния и низ рамки.
   const block = rows.slice(statusLine, bottom + 1).map((row) => row.text);
-  return { top: inputLine, first: inputLine, last: inputLine, footer: rows[statusLine]!.text, items: itemsOf(rows[statusLine]!.text, profile), lines: block.map((t) => t.trim()) };
+  return {
+    top: inputLine,
+    first: inputLine,
+    last: inputLine,
+    footer: rows[statusLine]!.text,
+    items: itemsOf(rows[statusLine]!.text, profile),
+    lines: block.map((t) => t.trim()),
+    // Полоса под низом рамки: признак работы («esc interrupt») читается оттуда.
+    bar: rows
+      .slice(bottom + 1, last + 1)
+      .map((row) => row.text.trim())
+      .filter((text) => text !== ''),
+  };
 }
 
 function itemsOf(footer: string, profile: AgentProfile): string[] {
@@ -1083,7 +1098,12 @@ function readBox(
   status ??= busy;
   // Ожидание фоновых агентов работой само не считается: ход агента окончен, строка
   // ввода принимает запрос сразу; работу называют строка работы и подвал.
-  const working = status !== undefined || signs.working?.test(box.footer) === true;
+  // Работа: строка работы над вводом, признак в подвале или — у рамки `border` — в полосе
+  // под ней (opencode держит «esc interrupt» всё время хода, спиннера при этом может не быть).
+  const working =
+    status !== undefined ||
+    signs.working?.test(box.footer) === true ||
+    (signs.working !== undefined && box.bar?.some((line) => signs.working!.test(line)) === true);
   const model = modelOf(box.items, profile) ?? modelFromFooter(box.footer, profile);
   const mode = modeOf(box.footer, profile, model !== undefined || busy !== undefined || ready);
   const invite = pendingOf(rows, box, profile);
