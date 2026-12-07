@@ -50,6 +50,7 @@ export async function transcribeNative(agent: VoiceProvider, wav: Buffer, langua
     const credential = await deps.credential(agent);
     cancel.throwIfAborted();
     if (agent === 'claude') return await claude(pcm, language, credential, cancel, deps.socket);
+    if (agent === 'gigachat') return await gigachat(wav, language, credential, cancel, deps.fetch);
     const body = new FormData();
     body.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'dictation.wav');
     const headers = new Headers({ Authorization: `Bearer ${credential.token}` });
@@ -87,6 +88,97 @@ export async function transcribeNative(agent: VoiceProvider, wav: Buffer, langua
     if (error instanceof VoiceError) throw error;
     throw new VoiceError('unavailable');
   }
+}
+
+/** Официальный путь диктовки GigaChat: ключ авторизации → access token → аудио в
+ *  хранилище → ответ модели с расшифровкой. Токен живёт 30 минут и кэшируется до
+ *  истечения; отдельного STT-эндпоинта у GigaChat API нет. */
+function gigachat(wav: Buffer, language: VoiceLanguage, credential: VoiceCredential, signal: AbortSignal, fetch: ProviderDeps['fetch']): Promise<string> {
+  return gigachatRun(wav, language, credential, signal, fetch);
+}
+
+const GIGACHAT_OAUTH = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
+const GIGACHAT_API = 'https://api.giga.chat/v1';
+
+/** Кэш access-токенов по ключу авторизации: `{ token, expiresAt }` до истечения. */
+const gigachatTokens = new Map<string, { token: string; expiresAt: number }>();
+
+async function gigachatRun(wav: Buffer, language: VoiceLanguage, credential: VoiceCredential, signal: AbortSignal, fetch: ProviderDeps['fetch']): Promise<string> {
+  const access = await gigachatAccess(credential.token, signal, fetch);
+  const fileId = await gigachatUpload(access, wav, signal, fetch);
+  const prompt = language === 'ru'
+    ? 'Расшифруй аудиозапись дословно. Отвечай только текстом распознанной речи, без пояснений и оформления.'
+    : 'Transcribe the audio verbatim. Answer with the recognized text only, without explanations or formatting.';
+  const res = await fetch(`${GIGACHAT_API}/chat/completions`, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: new Headers({ Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', 'User-Agent': 'TermHub/0.1.0' }),
+    body: JSON.stringify({
+      model: 'GigaChat-2-Pro',
+      messages: [{ role: 'user', content: prompt, attachments: [fileId] }],
+      max_tokens: 2048,
+    }),
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw statusError(res.status);
+  }
+  const json = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+  const content = json.choices?.[0]?.message?.content;
+  if (typeof content !== 'string') throw new VoiceError('unavailable');
+  return transcript(content);
+}
+
+async function gigachatAccess(key: string, signal: AbortSignal, fetch: ProviderDeps['fetch']): Promise<string> {
+  const known = gigachatTokens.get(key);
+  if (known && known.expiresAt > Date.now() + 30_000) return known.token;
+  const res = await fetch(GIGACHAT_OAUTH, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: new Headers({
+      Authorization: `Basic ${key}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+      RqUID: crypto.randomUUID(),
+    }),
+    body: new URLSearchParams({ scope: 'GIGACHAT_API_PERS' }),
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    if (res.status === 401) throw new VoiceError('gigachat-key');
+    throw statusError(res.status);
+  }
+  const json = (await res.json()) as { access_token?: unknown; expires_at?: unknown };
+  const token = json.access_token;
+  const expiresAt = Number(json.expires_at);
+  if (typeof token !== 'string' || !token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    throw new VoiceError('gigachat-key');
+  }
+  gigachatTokens.set(key, { token, expiresAt });
+  return token;
+}
+
+async function gigachatUpload(access: string, wav: Buffer, signal: AbortSignal, fetch: ProviderDeps['fetch']): Promise<string> {
+  const body = new FormData();
+  body.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'dictation.wav');
+  body.append('purpose', 'general');
+  const res = await fetch(`${GIGACHAT_API}/files`, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: new Headers({ Authorization: `Bearer ${access}` }),
+    body,
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    if (res.status === 401) throw new VoiceError('gigachat-key');
+    throw statusError(res.status);
+  }
+  const json = (await res.json()) as { id?: unknown };
+  if (typeof json.id !== 'string' || !json.id) throw new VoiceError('unavailable');
+  return json.id;
 }
 
 function claude(pcm: Buffer, language: VoiceLanguage, credential: VoiceCredential, signal: AbortSignal, socket: ProviderDeps['socket']): Promise<string> {

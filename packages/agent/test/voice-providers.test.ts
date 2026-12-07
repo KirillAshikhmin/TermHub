@@ -72,6 +72,46 @@ describe('native provider boundaries', () => {
     expect(() => pcmFromWav(stereo)).toThrow();
     expect(() => pcmFromWav(wav().subarray(0, 100))).toThrow();
   });
+  it('GigaChat: ключ → access token → аудио в хранилище → расшифровка модели', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, options) => {
+      const url = String(input);
+      if (url.includes('/api/v2/oauth')) return Response.json({ access_token: 'gc-token', expires_at: Date.now() + 1_800_000 });
+      if (url.endsWith('/files')) {
+        const body = options?.body as FormData;
+        expect(body.get('purpose')).toBe('general');
+        expect(body.has('file')).toBe(true);
+        return Response.json({ id: 'file-1' });
+      }
+      if (url.endsWith('/chat/completions')) {
+        const body = JSON.parse(String(options?.body)) as { model?: string; messages?: Array<{ content?: unknown; attachments?: string[] }> };
+        expect(body.model).toBe('GigaChat-2-Pro');
+        expect(body.messages?.[0]?.attachments).toEqual(['file-1']);
+        return Response.json({ choices: [{ message: { content: 'Привет' } }] });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    const credential = vi.fn(async () => ({ token: 'basic-key' }));
+    const text = await transcribeNative('gigachat', wav(), 'ru', new AbortController().signal, { fetch: fetcher, socket: vi.fn(), credential });
+    expect(text).toBe('Привет');
+    expect(credential).toHaveBeenCalledWith('gigachat');
+    const [oauthUrl, oauthOpts] = fetcher.mock.calls[0]!;
+    expect(oauthUrl).toBe('https://ngw.devices.sberbank.ru:9443/api/v2/oauth');
+    expect(new Headers(oauthOpts?.headers).get('authorization')).toBe('Basic basic-key');
+    expect(String((oauthOpts?.body as URLSearchParams).get('scope'))).toBe('GIGACHAT_API_PERS');
+    const [filesUrl, filesOpts] = fetcher.mock.calls[1]!;
+    expect(filesUrl).toBe('https://api.giga.chat/v1/files');
+    expect(new Headers(filesOpts?.headers).get('authorization')).toBe('Bearer gc-token');
+  });
+  it('GigaChat без ключа — отказ причиной ключа', async () => {
+    vi.stubEnv('GIGACHAT_AUTHORIZATION_KEY', '');
+    vi.stubEnv('GIGACHAT_CLIENT_ID', '');
+    vi.stubEnv('GIGACHAT_CLIENT_SECRET', '');
+    try {
+      await expect(readVoiceCredential('gigachat')).rejects.toMatchObject({ reason: 'gigachat-key' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it('does not use API keys or another provider’s credentials', () => {
     expect(() => credentialsFromJson('codex', { OPENAI_API_KEY: 'secret' })).toThrow();
     expect(() => credentialsFromJson('claude', { tokens: { access_token: 'codex-secret' } })).toThrow();

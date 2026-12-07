@@ -49,6 +49,20 @@ function deepSeekKey(value: unknown): VoiceCredential {
   return { token: value };
 }
 
+/** Ключ авторизации GigaChat (Basic-строка из личного кабинета либо Client ID + Client
+ *  Secret). Диктовка GigaChat ходит на официальный API Сбера, а не на сторонний сервис. */
+function gigachatKey(): VoiceCredential {
+  const ready = process.env.GIGACHAT_AUTHORIZATION_KEY;
+  if (typeof ready === 'string' && ready !== '' && ready.length <= 1024 && !/[\r\n]/.test(ready)) return { token: ready };
+  const id = process.env.GIGACHAT_CLIENT_ID;
+  const secret = process.env.GIGACHAT_CLIENT_SECRET;
+  if (typeof id === 'string' && id !== '' && id.length <= 256 && !/[\r\n]/.test(id) &&
+      typeof secret === 'string' && secret !== '' && secret.length <= 256 && !/[\r\n]/.test(secret)) {
+    return { token: Buffer.from(`${id}:${secret}`).toString('base64') };
+  }
+  throw new VoiceError('gigachat-key');
+}
+
 async function deepSeekCredential(): Promise<VoiceCredential> {
   if (process.env.DEEPSEEK_API_KEY) return deepSeekKey(process.env.DEEPSEEK_API_KEY);
   if (process.env.ANTHROPIC_BASE_URL) {
@@ -79,6 +93,7 @@ async function deepSeekCredential(): Promise<VoiceCredential> {
 export async function readVoiceCredential(agent: VoiceProvider): Promise<VoiceCredential> {
   try {
     if (agent === 'deepseek') return await deepSeekCredential();
+    if (agent === 'gigachat') return gigachatKey();
     if (agent === 'codex') return credentialsFromJson(agent, await jsonFile(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json')));
     if (process.env.CLAUDE_CODE_OAUTH_TOKEN) return credentialsFromJson(agent, { claudeAiOauth: { accessToken: process.env.CLAUDE_CODE_OAUTH_TOKEN } });
     const dir = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
@@ -93,6 +108,6 @@ export async function readVoiceCredential(agent: VoiceProvider): Promise<VoiceCr
     return credentialsFromJson(agent, raw ?? await jsonFile(path.join(dir, '.credentials.json')));
   } catch (error) {
     if (error instanceof VoiceError) throw error;
-    throw new VoiceError(agent === 'deepseek' ? 'deepseek-key' : 'login');
+    throw new VoiceError(agent === 'deepseek' ? 'deepseek-key' : agent === 'gigachat' ? 'gigachat-key' : 'login');
   }
 }

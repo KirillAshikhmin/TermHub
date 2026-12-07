@@ -38,7 +38,7 @@ export function mountVoice(opts: Options): VoiceHandle {
   bar.append(status, dismiss); root.insertBefore(bar, row); row.insertBefore(mic, row.querySelector('.th-composer__send'));
   const wave = mountVoiceWave(); row.insertBefore(wave.el, mic);
   const provider = opts.provider;
-  const label = (agent: VoiceProvider): string => ({ claude: 'Claude', deepseek: 'DeepSeek', codex: 'Codex' })[agent];
+  const label = (agent: VoiceProvider): string => ({ claude: 'Claude', deepseek: 'DeepSeek', codex: 'Codex', gigachat: 'GigaChat' })[agent];
   const render = (): void => {
     const agent = provider();
     mic.hidden = !available || !agent;

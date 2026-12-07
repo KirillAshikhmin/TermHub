@@ -15,8 +15,10 @@ describe('voiceProviderFor', () => {
     expect(voiceProviderFor('opencode', 'DeepSeek V4 Pro DeepSeek')).toBe('deepseek');
   });
 
-  it('opencode с другой моделью — распознавания нет', () => {
-    expect(voiceProviderFor('opencode', 'GigaChat 4 708B GigaChat AI Studio')).toBeUndefined();
+  it('opencode: DeepSeek → deepseek, GigaChat → gigachat, прочее — нет распознавания', () => {
+    expect(voiceProviderFor('opencode', 'DeepSeek V4 Pro DeepSeek')).toBe('deepseek');
+    expect(voiceProviderFor('opencode', 'GigaChat 4 708B GigaChat AI Studio')).toBe('gigachat');
+    expect(voiceProviderFor('opencode', 'Qwen 3 8B')).toBeUndefined();
   });
 
   it('claude с моделью Claude — свой провайдер; без модели — нет', () => {
