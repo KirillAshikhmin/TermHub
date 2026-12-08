@@ -1357,6 +1357,7 @@ select.th-input {
    полосе вкладок сверху его нет. */
 .th-group {
   display: none;
+  flex-shrink: 0;
   color: var(--text-faint);
   font-size: 0.68rem;
   font-weight: 700;
