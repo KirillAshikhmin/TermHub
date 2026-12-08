@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readScreen } from '../src/agent-screen.js';
 import { profileOf } from '../src/agent-profiles.js';
+import { nativeLines } from '../src/agent-native.js';
 
 const fixture = (agent: 'claude' | 'codex', name: string) => readFileSync(new URL(`./fixtures/screens/${agent}/${name}.txt`, import.meta.url), 'utf8').split('\n');
 
@@ -12,13 +13,14 @@ describe('native CLI menus', () => {
     expect(screen).toMatchObject({ kind: 'menu', menu: 'trust', native: {
       command: 'permissions', title: 'Accessing workspace:',
       entries: [{ key: '1', label: 'No, exit', selected: true }, { key: '2', label: 'Yes, I trust this folder' }],
-      controls: [{ id: 'confirm', dangerous: false }, { id: 'back' }],
+      controls: [{ id: 'confirm' }, { id: 'back' }],
     } });
     expect(screen.native?.body).toContain('/home/user/probe');
     expect(screen.native?.body).toContain('Quick safety check:');
     expect(screen.native?.body).toContain('read, edit, and execute files here.');
-    for (const other of [lines.slice(2), lines.map(line => line.replace('Enter to', 'Tab to')),
-      lines.map(line => line.replace('Yes, I trust this folder', 'Another choice')),
+    const plain = nativeLines(lines);
+    for (const other of [plain.slice(2), plain.map(line => line.replace('Enter to', 'Tab to')),
+      plain.map(line => line.replace('Yes, I trust this folder', 'Another choice')),
       [...lines, ...fixture('claude', 'idle')]]) {
       expect(readScreen(other, profileOf('claude')).native).toBeUndefined();
     }
