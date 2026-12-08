@@ -852,9 +852,12 @@ function humanWords(text: string): string {
  *  строка из одних тегов, имя всегда со слэшем; `/model`, `/clear`, `/rename`, команды
  *  навыков). Лента показывает её как набрано — «/имя аргументы». Вывод команды
  *  (`<local-command-stdout>`) идёт отдельной записью и остаётся шумом. Команды, открывающие
- *  только окно (`/usage`), CLI не пишет вовсе. */
+ *  только окно (`/usage`), CLI не пишет вовсе. Shell-команду человек тоже набрал сам:
+ *  `<bash-input>` возвращается как `! команда`, но её stdout/stderr остаются служебными. */
 const COMMAND_NAME_RE = /<command-name>\s*(\/[^<\s]{1,80})\s*<\/command-name>/;
 function commandWords(text: string): string {
+  const shell = tagOf(text, 'bash-input');
+  if (shell) return `! ${shell}`;
   const name = COMMAND_NAME_RE.exec(text);
   if (!name) return '';
   const args = tagOf(text, 'command-args');

@@ -142,6 +142,8 @@ export interface QueueSign {
 export interface ScreenSigns {
   /** Знак строки ввода и указателя в списках. */
   prompt: string;
+  /** Claude заменяет знак ввода на `!` в режиме команды оболочки. */
+  shellPrompt?: string;
   /** Знак стоит не в начале строки (у opencode `┃` прижат отступом): `startsInput`
    *  обрезает ведущие пробелы перед проверкой. */
   promptFloat?: true;
@@ -415,6 +417,7 @@ const CLAUDE: AgentProfile = {
   ]),
   screen: {
     prompt: '❯',
+    shellPrompt: '!',
     box: 'ruled',
     // «──────── имя ─»: подпись сессии стоит в конце верхней линейки.
     rule: /^─{8,}(?: \S(?:.*\S)? ─+)?$/,

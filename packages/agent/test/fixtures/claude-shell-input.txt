@@ -1,0 +1,9 @@
+Previous response with instructions.
+
+* Crunched for 6m 23s · done 10:59 PM
+
+────────────────────────────────────────────────────────────────────────────
+! rsync -az --exclude .autopilot --exclude .github /tmp/deploy/
+  host:/srv/source/ && docker build -t relay .
+────────────────────────────────────────────────────────────────────────────
+  ! for shell mode

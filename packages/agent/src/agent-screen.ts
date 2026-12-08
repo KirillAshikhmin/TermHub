@@ -977,13 +977,15 @@ function ruledBox(rows: Row[], bottom: number, last: number, profile: AgentProfi
   let top = bottom - 1;
   while (top >= 0 && !signs.rule.test(rows[top]!.text)) top--;
   if (top < 0 || top === bottom - 1) return null;
-  if (!startsInput(rows[top + 1]!.text, signs.prompt, signs.promptFloat)) return null;
+  const shell = signs.shellPrompt !== undefined && startsInput(rows[top + 1]!.text, signs.shellPrompt);
+  if (!shell && !startsInput(rows[top + 1]!.text, signs.prompt, signs.promptFloat)) return null;
   for (let i = top + 2; i < bottom; i++) {
     const text = rows[i]!.text;
     if (text !== '' && !text.startsWith('  ')) return null;
   }
   const lines = rows.slice(bottom + 1, last + 1).map((row) => row.text.trim());
   const footer = lines.join(' ');
+  if (shell && !lines.includes(`${signs.shellPrompt} for shell mode`)) return null;
   return { top, first: top + 1, last: bottom - 1, footer, items: itemsOf(footer, profile), lines };
 }
 
@@ -1021,7 +1023,8 @@ function readBox(
 ): ScreenState {
   const signs = profile.screen;
   const head = rows[box.first]!;
-  const start = signs.prompt.length + 1;
+  const shell = signs.shellPrompt !== undefined && startsInput(head.text, signs.shellPrompt);
+  const start = (shell ? signs.shellPrompt! : signs.prompt).length + 1;
   // Заглушка нарисована тусклым (обычно) либо тем же нестандартным цветом, что сам знак
   // ввода, без смены цвета: набранный текст Claude всегда получает собственный яркий цвет
   // (`38;5;231`), а серый блок целиком — подсказка. «Press up to edit queued messages»
@@ -1033,7 +1036,7 @@ function readBox(
   // (`  ┃  текст`), и «набранное в терминале» из экрана не вычленить — текст строки ввода
   // оказался бы знаком рамки или репликой беседы. Чат поэтому видит поле всегда пустым:
   // вставка просто дописывает текст в строку, не пытаясь её стирать по экрану.
-  const input = signs.box === 'border'
+  const rawInput = signs.box === 'border'
     ? ''
     : placeholder
       ? ''
@@ -1042,6 +1045,9 @@ function readBox(
           .map((row, index) => (index === 0 ? row.text.slice(start) : row.text.slice(2)))
           .join('\n')
           .replace(/\s+$/u, '');
+  // Сохраняем режим в тексте: возврат в поле и повтор не должны превратить shell-команду
+  // в обычный запрос, а пустой shell-ввод не должен принять обычный текст незаметно.
+  const input = shell ? `${signs.shellPrompt}${rawInput ? ` ${rawInput}` : ''}` : rawInput;
 
   let status: string | undefined;
   let elapsed: number | undefined;

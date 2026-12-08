@@ -14,6 +14,29 @@ import { readScreen } from '../src/agent-screen.js';
 import type { TranscriptResult } from '../src/agent-transcript.js';
 import { findSessionId } from '../src/tmux-session.js';
 
+describe('shell-ввод Claude', () => {
+  it('узнаёт знак !, сохраняет режим и переносы; без подсказки режима клавиш нет', () => {
+    const lines = readFileSync(new URL('./fixtures/claude-shell-input.txt', import.meta.url), 'utf8').split('\n');
+    expect(readScreen(lines, profileOf('claude'))).toMatchObject({ kind: 'idle', input: '! rsync -az --exclude .autopilot --exclude .github /tmp/deploy/\nhost:/srv/source/ && docker build -t relay .' });
+    expect(readScreen(lines.filter(line => !line.includes('for shell mode')), profileOf('claude')).kind).toBe('unknown');
+    expect(readScreen(lines, profileOf('codex')).kind).toBe('unknown');
+  });
+
+  it('после вставки !-команды проверяет shell-рамку и отправляет ровно один Enter', async () => {
+    const text = '! rsync -az --exclude .autopilot --exclude .github /tmp/deploy/ host:/srv/source/ && docker build -t relay .';
+    const shell = readFileSync(new URL('./fixtures/claude-shell-input.txt', import.meta.url), 'utf8').split('\n');
+    const f = fake('claude', 'idle', sent => sent.startsWith('paste:') ? shell : sent === '\r' ? 'working' : undefined);
+    expect(await act(f, { kind: 'prompt', text })).toMatchObject({ ok: true });
+    expect(f.sent).toEqual([`paste:${text}`, '\r']);
+  });
+
+  it('при уже набранной shell-команде новый запрос не вставляется', async () => {
+    const f = fake('claude', readFileSync(new URL('./fixtures/claude-shell-input.txt', import.meta.url), 'utf8').split('\n'));
+    expect(await act(f, { kind: 'prompt', text: 'обычный запрос' })).toMatchObject({ ok: false, reason: 'stale' });
+    expect(f.sent).toEqual([]);
+  });
+});
+
 describe('закрытая tmux-сессия', () => {
   it('live и act возвращают session-ended, а не ошибку чтения', async () => {
     const sources = { capture: async (): Promise<never> => { findSessionId('$2\tother\n', 'work'); throw new Error('unreachable'); } };

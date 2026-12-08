@@ -692,13 +692,14 @@ describe('лента: разговор, а не служебный шум', () =
       cHuman('u1', notification, '2026-09-14T13:00:00.000Z'),
       cHuman('u2', slash, '2026-09-14T13:00:01.000Z'),
       cHuman('u3', '<local-command-stdout>Set effort level to max</local-command-stdout>', '2026-09-14T13:00:02.000Z'),
-      cHuman('u4', '<bash-input> cd finance && npm run login</bash-input>', '2026-09-14T13:00:03.000Z'),
+      cHuman('u4', '<bash-input> cd finance && npm run login</bash-input><bash-stdout>private command output</bash-stdout><bash-stderr>error output</bash-stderr>', '2026-09-14T13:00:03.000Z'),
       cHuman('u5', 'разберись с тестом', '2026-09-14T13:00:04.000Z'),
     ]);
     const p = page(await readFeed(f, 'claude'));
     // Слэш-команду человек набрал сам — она остаётся репликой «/имя аргументы» (таск 21).
     expect(p.entries.map((e) => [e.kind, e.text])).toEqual([
       ['human', '/effort max'],
+      ['human', '! cd finance && npm run login'],
       ['human', 'разберись с тестом'],
     ]);
   });

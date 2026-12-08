@@ -83,7 +83,7 @@ describe('локальные записи переписки', () => {
     chat.teardown();
   });
 
-  it('чужая запись локальную не трогает; ошибочная не заменяется вовсе', async () => {
+  it('точное совпадение снимает ошибку после ручной отправки в терминале, чужой текст — нет', async () => {
     const chat = mountChat(host, 'work', transport);
     await flush();
     chat.addLocal('первое', 'queued');
@@ -93,7 +93,33 @@ describe('локальные записи переписки', () => {
     chat.refresh();
     await flush();
     const left = locals().map((e) => e.dataset.state);
-    expect(left).toEqual(['queued', 'failed']);
+    expect(left).toEqual(['queued']);
+    chat.teardown();
+  });
+
+  it('ручная отправка shell-команды снимает её ошибку, но не другую неотправленную запись', async () => {
+    const chat = mountChat(host, 'work', transport);
+    await flush();
+    const command = '! echo hello';
+    chat.addLocal(command).set('failed', { note: 'pasted text did not show up in the agent input line' });
+    chat.addLocal('не отправлено').set('failed');
+    answer = () => page([human('shell', command)]);
+    chat.refresh();
+    await flush();
+    expect(locals()).toHaveLength(1);
+    expect(locals()[0]!.textContent).toContain('не отправлено');
+    expect(host.textContent).not.toContain('pasted text did not show up');
+    chat.teardown();
+  });
+
+  it('старая реплика с тем же текстом не подтверждает новую неудачную попытку', async () => {
+    const chat = mountChat(host, 'work', transport);
+    await flush();
+    chat.addLocal('старое').set('failed');
+    chat.refresh();
+    await flush();
+    expect(locals()).toHaveLength(1);
+    expect(locals()[0]!.dataset.state).toBe('failed');
     chat.teardown();
   });
 
