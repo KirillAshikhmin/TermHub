@@ -31,6 +31,29 @@ async function stamp(f: ReturnType<typeof fake>) {
 }
 
 describe('native menu actions', () => {
+  it.each([['1', 'confirm', '\r'], ['2', 'confirm', '\r'], ['2', 'back', '\x1b']])('trust: selects %s without confirming, then handles %s', async (option, control, key) => {
+    const f = fake('menu-trust-live', 'claude');
+    const lines = plain(fixture('menu-trust-live', 'claude'));
+    f.react(input => {
+      if (input === '\x1b[B') f.set(lines.map(line => line.replace('❯ No, exit', '  No, exit').replace('  Yes, I trust this folder', '❯ Yes, I trust this folder')));
+      if (input === key) f.set(fixture('idle', 'claude'));
+    });
+    const original = await stamp(f);
+    const picked = await sessionAct('work', { kind: 'native', op: 'select', option, stamp: original }, f.src);
+    expect(picked).toMatchObject({ ok: true, screen: { menu: 'trust' } });
+    expect(f.sent).toEqual(option === '2' ? ['\x1b[B'] : []);
+    if (option === '2') expect(picked.ok && picked.screen.native?.controls[0]?.dangerous).toBe(true);
+    const current = await stamp(f);
+    const action = { kind: 'native', op: 'control', control, stamp: current } as const;
+    const selected = option === '2' ? lines.map(line => line.replace('❯ No, exit', '  No, exit').replace('  Yes, I trust this folder', '❯ Yes, I trust this folder')) : lines;
+    f.set(selected.map(line => line.replace('/home/user/probe', '/home/user/other')));
+    const count = f.sent.length;
+    expect(await sessionAct('work', action, f.src)).toMatchObject({ ok: false, reason: 'stale' });
+    expect(f.sent).toHaveLength(count);
+    f.set(selected);
+    expect(await sessionAct('work', action, f.src)).toMatchObject({ ok: true, screen: { kind: 'idle' } });
+    expect(f.sent.at(-1)).toBe(key);
+  });
   it.each([['1', 'confirm', '\r'], ['2', 'confirm', '\r'], ['3', 'confirm', '\r'], ['3', 'back', '\x1b']])('moves to rate-limit choice %s and waits for %s', async (option, control, key) => {
     const lines = readFileSync(new URL('./fixtures/codex-rate-limit.txt', import.meta.url), 'utf8').split('\n');
     const f = fake('idle');

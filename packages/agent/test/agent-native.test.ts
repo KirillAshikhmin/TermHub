@@ -6,6 +6,23 @@ import { profileOf } from '../src/agent-profiles.js';
 const fixture = (agent: 'claude' | 'codex', name: string) => readFileSync(new URL(`./fixtures/screens/${agent}/${name}.txt`, import.meta.url), 'utf8').split('\n');
 
 describe('native CLI menus', () => {
+  it.each(['menu-trust', 'menu-trust-live'])('показывает доверие новой папке (%s) с предупреждением и обоими вариантами', name => {
+    const lines = fixture('claude', name);
+    const screen = readScreen(lines, profileOf('claude'));
+    expect(screen).toMatchObject({ kind: 'menu', menu: 'trust', native: {
+      command: 'permissions', title: 'Accessing workspace:',
+      entries: [{ key: '1', label: 'No, exit', selected: true }, { key: '2', label: 'Yes, I trust this folder' }],
+      controls: [{ id: 'confirm', dangerous: false }, { id: 'back' }],
+    } });
+    expect(screen.native?.body).toContain('/home/user/probe');
+    expect(screen.native?.body).toContain('Quick safety check:');
+    expect(screen.native?.body).toContain('read, edit, and execute files here.');
+    for (const other of [lines.slice(2), lines.map(line => line.replace('Enter to', 'Tab to')),
+      lines.map(line => line.replace('Yes, I trust this folder', 'Another choice')),
+      [...lines, ...fixture('claude', 'idle')]]) {
+      expect(readScreen(other, profileOf('claude')).native).toBeUndefined();
+    }
+  });
   it('показывает уведомление Auto mode со снимка, включая условия для шлюза и подсказки Claude', () => {
     const lines = readFileSync(new URL('./fixtures/claude-auto-notice.txt', import.meta.url), 'utf8').split('\n');
     const screen = readScreen(lines, profileOf('claude'));

@@ -411,7 +411,32 @@ export function readClaudeNotice(popup: string[]): NativeSnapshot | undefined {
   return value;
 }
 
+function trust(lines: string[]): NativeSnapshot | undefined {
+  const end = lines.length - 1;
+  if (lines[end]?.trim() !== 'Enter to confirm · Esc to cancel') return;
+  const start = lastIndex(lines, line => /^\s*─{10,}\s*$/.test(line));
+  if (start < 0) return;
+  const popup = lines.slice(start + 1, end);
+  while (popup.length && !popup[0]!.trim()) popup.shift();
+  if (popup[0]?.trim() !== 'Accessing workspace:') return;
+  const first = popup.findIndex(line => /^\s*(?:❯\s*)?No, exit\s*$/.test(line));
+  if (first < 0) return;
+  const entries = listRows(popup.slice(first));
+  if (!entries || entries.length !== 2 || entries[0]!.label !== 'No, exit' ||
+      entries[1]!.label !== 'Yes, I trust this folder') return;
+  const body = popup.slice(1, first);
+  if (!body.some(line => line.includes('Quick safety check:')) ||
+      !body.some(line => line.includes("Claude Code'll be able to read, edit, and execute files here."))) return;
+  const value = snapshot('permissions', 'trust', 'Accessing workspace:', body, entries);
+  navigate(value);
+  control(value, 'confirm', 'Confirm', ENTER, entries[1]!.selected === true);
+  control(value, 'back', 'Cancel', ESC);
+  return value;
+}
+
 export function readClaudeNative(lines: string[], raw?: readonly string[]): NativeSnapshot | undefined {
+  const workspace = trust(lines);
+  if (workspace) return workspace;
   const side = btw(lines, raw);
   if (side) return side;
   // Нативные меню начинаются ниже отдельной верхней линейки. Текст в истории

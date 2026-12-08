@@ -4169,6 +4169,73 @@ main.th-feed {
   font-weight: 600;
   color: var(--summary);
 }
+/* Сводка сжатия в чате — сворачиваемая карточка, как у изображений, но цвета сводки:
+   шапка видна всегда, тело со сводкой свёрнуто по умолчанию, разворот — по всей шапке. */
+.th-summary-card {
+  display: block;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--summary);
+  border-radius: 12px;
+  background: var(--summary-tint);
+  font-size: inherit;
+  color: var(--text);
+}
+.th-summary-card .th-feed__notelabel {
+  margin: 0;
+  padding: 0;
+  background: none;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--summary);
+  flex: 1 1 auto;
+}
+.th-summary-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.th-summary-card__head::after {
+  content: '▸';
+  flex: none;
+  margin-left: auto;
+  color: var(--summary);
+  transition: transform var(--t);
+}
+.th-summary-card.is-open > .th-summary-card__head::after {
+  transform: rotate(90deg);
+}
+.th-summary-card__head .th-chat-time {
+  margin-inline-start: 0;
+}
+.th-summary-card__body {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  max-height: 70vh;
+  margin-top: 4px;
+}
+.th-summary-card__body[hidden] {
+  display: none;
+}
+.th-summary-card__kept {
+  margin-top: 8px;
+}
+.th-summary-card__keptlabel {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+.th-summary-card__kept.is-open > .th-tool__head::after {
+  transform: rotate(90deg);
+}
 /* Запись, к которой перенесли ленту по находке. Одной рамки мало: на записи
    человека она сливается с уже акцентным фоном пузыря, а глазами замечено, что
    тонкая линия среди десятка записей теряется — поэтому фон меняется тоже, и

@@ -519,7 +519,7 @@ describe('Claude Code', () => {
     expect(read('claude', 'menu-model')).toMatchObject({ kind: 'menu', menu: 'model' });
     expect(read('claude', 'menu-model-confirm')).toMatchObject({ kind: 'menu', menu: 'model-confirm' });
     expect(read('claude', 'menu-rewind')).toMatchObject({ kind: 'menu', menu: 'rewind-timeline' });
-    expect(read('claude', 'menu-trust')).toEqual({ kind: 'menu', menu: 'trust' });
+    expect(read('claude', 'menu-trust')).toMatchObject({ kind: 'menu', menu: 'trust' });
   });
 
   it('список по «/»: команды с подсказками, перенос подсказки склеен', () => {
@@ -2138,7 +2138,7 @@ describe('живая проверка 12.11.2026: что не читалось',
 
   it('Claude: экран справки — известное меню', () => {
     expect(read('claude', 'menu-help')).toEqual({ kind: 'menu', menu: 'help' });
-    expect(read('claude', 'menu-trust-live')).toEqual({ kind: 'menu', menu: 'trust' });
+    expect(read('claude', 'menu-trust-live')).toMatchObject({ kind: 'menu', menu: 'trust' });
   });
 
   it('Claude: строка отправки под вариантами вопроса с отметками — не пояснение свободного варианта', () => {

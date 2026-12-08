@@ -655,9 +655,57 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       // работает по нему, а не по беседе. Рисуется карточкой своего цвета, как ответ.
       if (entry.note === 'compacted' && entry.text) {
         box.classList.add('th-feed__entry--summary');
+        // В чате — сворачиваемая карточка как у изображений: шапка видна всегда, сводка
+        // свёрнута по умолчанию, разворот — щелчком в любом месте шапки. В обычной ленте
+        // сводка видна сразу.
+        if (chat) {
+          box.classList.add('th-summary-card');
+          const head = document.createElement('button');
+          head.type = 'button';
+          head.className = 'th-summary-card__head';
+          head.title = t('chat.image.expand');
+          head.setAttribute('aria-expanded', 'false');
+          head.append(label);
+          const time = box.querySelector(':scope > .th-chat-time');
+          if (time) head.append(time);
+          const body = document.createElement('div');
+          body.className = 'th-summary-card__body';
+          body.hidden = true;
+          const text = document.createElement('div');
+          text.className = 'th-feed__text th-feed__md';
+          text.append(renderChatMarkdown(entry.text, chat.linker));
+          body.append(text);
+          if (entry.truncated) {
+            const cut = document.createElement('div');
+            cut.className = 'th-feed__cut';
+            cut.textContent = t('feed.truncated');
+            body.append(cut);
+          }
+          // Сохранённое без сжатия раскрывается изнутри карточки, как у вехи Codex.
+          if (kept && entry.cursor) {
+            const cursor = entry.cursor;
+            const keptRow = document.createElement('div');
+            keptRow.className = 'th-summary-card__kept';
+            const keptLabel = document.createElement('span');
+            keptLabel.className = 'th-summary-card__keptlabel';
+            keptLabel.textContent = t('feed.note.compactedKeptShow');
+            keptRow.append(keptLabel);
+            body.append(keptRow);
+            mountToolDetail(keptRow, entry, () => transport.feedDetail(session, cursor));
+          }
+          box.append(head, body);
+          head.addEventListener('click', () => {
+            const open = body.hidden;
+            body.hidden = !open;
+            head.setAttribute('aria-expanded', String(open));
+            head.title = t(open ? 'chat.image.collapse' : 'chat.image.expand');
+            box.classList.toggle('is-open', open);
+          });
+          return box;
+        }
         const text = document.createElement('div');
         text.className = 'th-feed__text th-feed__md';
-        text.append(chat ? renderChatMarkdown(entry.text, chat.linker) : renderMarkdown(entry.text));
+        text.append(renderMarkdown(entry.text));
         box.append(text);
         if (entry.truncated) {
           const cut = document.createElement('div');
