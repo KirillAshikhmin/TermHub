@@ -350,6 +350,21 @@ describe('Claude Code', () => {
     expect(read('claude', 'idle-auto')).toMatchObject({ mode: 'auto', input: '' });
   });
 
+  it('заглушка цветом знака — не текст; текст цветом по умолчанию после знака — текст', () => {
+    // «Press up to edit queued messages» бывает нарисована тем же серым, что и «❯» (без
+    // тусклого): весь блок одним цветом — подсказка, а не набранный текст.
+    const lines = shot('claude', 'idle');
+    const idx = lines.findIndex((l) => plain([l])[0]!.trimStart().startsWith('❯'));
+    const gray = lines.slice();
+    gray[idx] = '\x1b[38;5;246m❯\u00a0Press up to edit queued messages\x1b[39m';
+    expect(readScreen(gray, profileOf('claude'))).toMatchObject({ input: '' });
+    // Возвращённое из очереди сообщение рисуется цветом по умолчанию после серого знака —
+    // это текст, а не подсказка.
+    const returned = lines.slice();
+    returned[idx] = '\x1b[38;5;246m❯\u00a0\x1b[39mReply with exactly: alpha-one\x1b[39m';
+    expect(readScreen(returned, profileOf('claude'))).toMatchObject({ input: 'Reply with exactly: alpha-one' });
+  });
+
   it('текст в строке ввода', () => {
     expect(read('claude', 'input')).toEqual({ kind: 'idle', mode: 'auto', input: 'hello draft text' });
     expect(read('claude', 'input-multiline').input).toBe(

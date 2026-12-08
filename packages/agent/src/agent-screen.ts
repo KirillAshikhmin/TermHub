@@ -40,6 +40,9 @@ interface Row {
   /** Сколько раз в строке задан цвет текста: реплику беседы от сообщения очереди у Claude
    *  отличает только смена цвета после знака. У строки без оформления — ноль. */
   inks: number;
+  /** Смены цвета текста: позиция в тексте и новое состояние ('default' либо параметры SGR).
+   *  Их читает только распознавание заглушки строки ввода. */
+  inkSeams?: { at: number; ink: string }[];
 }
 
 /** Строка ввода агента и то, что вокруг неё. */
@@ -84,6 +87,8 @@ function strip(line: string): Row {
   let back = false;
   let inks = 0;
   let styled = false;
+  let ink = 'default';
+  const inkSeams: { at: number; ink: string }[] = [];
   /** Длина текста в момент последней управляющей последовательности. */
   let seamAt = -1;
   let seam = false;
@@ -100,6 +105,11 @@ function strip(line: string): Row {
           faint = nextFaint(found[1] ?? '', faint);
           back = nextBack(found[1] ?? '', back);
           if (setsInk(found[1] ?? '')) inks++;
+          const next = inkOf(found[1] ?? '', ink);
+          if (next !== ink) {
+            ink = next;
+            inkSeams.push({ at: text.length, ink });
+          }
         }
         i = ESCAPE.lastIndex;
         continue;
@@ -110,7 +120,33 @@ function strip(line: string): Row {
     text += line[i];
     i++;
   }
-  return { text: text.replace(/\s+$/u, ''), dim, lit, inks, styled, glued: styled && !seam && text.length > 2 };
+  return { text: text.replace(/\s+$/u, ''), dim, lit, inks, styled, glued: styled && !seam && text.length > 2, ...(inkSeams.length > 0 ? { inkSeams } : {}) };
+}
+
+/** Цвет текста после SGR-последовательности: 'default', параметры `38;5;N`/`38;2;…` либо
+ *  код 30–37/90–97. Сброс — 0 и 39. Фон (48/58) и числа внутри цвета кодами не считаются. */
+function inkOf(params: string, ink: string): string {
+  const parts = params.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const code = parts[i] === '' ? 0 : Number(parts[i]);
+    if (code === 38 || code === 48 || code === 58) {
+      if (code === 38 && (parts[i + 1] === '5' || parts[i + 1] === '2'))
+        return parts.slice(i, i + (parts[i + 1] === '5' ? 3 : 5)).join(';');
+      i += parts[i + 1] === '5' ? 2 : parts[i + 1] === '2' ? 4 : 0;
+    } else if (code === 0 || code === 39) return 'default';
+    else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) return String(code);
+  }
+  return ink;
+}
+
+/** Цвет текста на позиции `at`: последняя смена цвета на ней или раньше. */
+function inkAt(row: Row, at: number): string {
+  let ink = 'default';
+  for (const seam of row.inkSeams ?? []) {
+    if (seam.at > at) break;
+    ink = seam.ink;
+  }
+  return ink;
 }
 
 /** Задаёт ли SGR-последовательность цвет текста: 30–37, 90–97 и `38;…`; сброс (39, 0) —
@@ -986,8 +1022,13 @@ function readBox(
   const signs = profile.screen;
   const head = rows[box.first]!;
   const start = signs.prompt.length + 1;
-  // Заглушка нарисована тусклым: это подсказка агента, а не набранный текст.
-  const placeholder = head.dim.has(start);
+  // Заглушка нарисована тусклым (обычно) либо тем же нестандартным цветом, что сам знак
+  // ввода, без смены цвета: набранный текст Claude всегда получает собственный яркий цвет
+  // (`38;5;231`), а серый блок целиком — подсказка. «Press up to edit queued messages»
+  // бывает нарисована и так, и так.
+  const placeholder =
+    head.dim.has(start) ||
+    (inkAt(head, start) !== 'default' && inkAt(head, start) === inkAt(head, start - 2));
   // Рамка `border` (opencode): строки разговора выглядят так же, как строка ввода
   // (`  ┃  текст`), и «набранное в терминале» из экрана не вычленить — текст строки ввода
   // оказался бы знаком рамки или репликой беседы. Чат поэтому видит поле всегда пустым:
