@@ -5824,6 +5824,13 @@ main.th-feed--chat {
   gap: 6px;
   min-width: 0;
 }
+/* Телефон: «прикрепить» и «камера» — отдельной строкой над полем (собирает chat-composer),
+   чтобы поле ввода не сжимали четыре кнопки подряд. */
+.th-composer__tools {
+  display: flex;
+  gap: 6px;
+  padding: 0 2px;
+}
 .th-composer__field {
   flex: 1;
   min-width: 0;

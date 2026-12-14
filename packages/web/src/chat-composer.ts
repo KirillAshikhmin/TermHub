@@ -189,6 +189,9 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     cameraBtn.setAttribute('aria-label', t('chat.composer.camera'));
     cameraBtn.append(svgIcon('camera'));
   }
+  // Телефон: «прикрепить» и «камера» — отдельной строкой над полем, иначе четыре кнопки
+  // подряд оставляют полю ввода меньше половины ширины экрана.
+  const tools = coarsePointer() ? el('div', 'th-composer__tools') : null;
   const field = el('textarea', 'th-composer__field');
   field.rows = 1;
   field.placeholder = t('chat.composer.placeholder');
@@ -210,8 +213,10 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   camera.hidden = true;
   const dropHint = el('div', 'th-composer__drop', t('chat.composer.drop'));
   dropHint.hidden = true;
-  row.append(attachBtn, ...(cameraBtn ? [cameraBtn] : []), field, sendBtn);
-  root.append(suggestEl, attsEl, row, picker, camera, dropHint);
+  if (tools) tools.append(attachBtn, ...(cameraBtn ? [cameraBtn] : []));
+  else row.append(attachBtn);
+  row.append(field, sendBtn);
+  root.append(suggestEl, attsEl, ...(tools ? [tools] : []), row, picker, camera, dropHint);
   host.append(root);
 
   // ── Состояние кнопки и высоты ────────────────────────────────────────

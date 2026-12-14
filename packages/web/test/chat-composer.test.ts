@@ -882,6 +882,28 @@ describe('кнопка камеры (история 28а)', () => {
     btn.click();
     expect(click).toHaveBeenCalledTimes(1);
   });
+
+  it('на телефоне «прикрепить» и «камера» — отдельной строкой, поле остаётся с отправкой', () => {
+    coarse(true);
+    fx = mount();
+    const tools = fx.host.querySelector('.th-composer__tools')!;
+    expect(tools).not.toBeNull();
+    expect(tools.querySelector('.th-composer__attach')).not.toBeNull();
+    expect(tools.querySelector('.th-composer__camera')).not.toBeNull();
+    const row = fx.host.querySelector('.th-composer__row')!;
+    expect(row.querySelector('.th-composer__attach')).toBeNull();
+    expect(row.querySelector('.th-composer__camera')).toBeNull();
+    expect(row.querySelector('.th-composer__field')).not.toBeNull();
+    expect(row.querySelector('.th-composer__send')).not.toBeNull();
+  });
+
+  it('на десктопе отдельной строки инструментов нет, «прикрепить» в строке поля', () => {
+    coarse(false);
+    fx = mount();
+    expect(fx.host.querySelector('.th-composer__tools')).toBeNull();
+    const row = fx.host.querySelector('.th-composer__row')!;
+    expect(row.querySelector('.th-composer__attach')).not.toBeNull();
+  });
 });
 
 describe('гость', () => {
