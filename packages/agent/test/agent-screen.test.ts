@@ -365,6 +365,26 @@ describe('Claude Code', () => {
     expect(readScreen(returned, profileOf('claude'))).toMatchObject({ input: 'Reply with exactly: alpha-one' });
   });
 
+  it('Claude 2.1.337: курсорный блок на первой букве тусклой подсказки — не текст', () => {
+    const lines = shot('claude', 'idle');
+    const idx = lines.findIndex((l) => plain([l])[0]!.trimStart().startsWith('❯'));
+    const withInput = (line: string) => {
+      const out = lines.slice();
+      out[idx] = line;
+      return readScreen(out, profileOf('claude'));
+    };
+    // Сниму с живой панели: обратное видео (SGR 7) на «P», остальное тусклое.
+    expect(withInput('\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39mP\x1b[0;2mress up to edit queued messages\x1b[0m')).toMatchObject({ input: '' });
+    // Тот же экран, когда подсказка набрана по словам с собственным тусклым на слово.
+    expect(withInput('\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39mP\x1b[0;2mress\x1b[0m \x1b[2mup\x1b[0m \x1b[2mto\x1b[0m \x1b[2medit\x1b[0m \x1b[2mqueued\x1b[0m \x1b[2mmessages\x1b[0m'))
+      .toMatchObject({ input: '' });
+    // Набранный текст с курсорным блоком в конце и возвращённое из очереди — текст.
+    expect(withInput('\x1b[38;5;246m❯\u00a0\x1b[39mabc\x1b[7m \x1b[0m')).toMatchObject({ input: 'abc' });
+    expect(withInput('\x1b[39m❯\u00a0queued probe message two\x1b[7m \x1b[0m')).toMatchObject({ input: 'queued probe message two' });
+    // Одна буква под курсорным блоком — всё ещё набранный текст, тусклого вокруг нет.
+    expect(withInput('\x1b[38;5;246m❯\u00a0\x1b[39m\x1b[7mx\x1b[0m')).toMatchObject({ input: 'x' });
+  });
+
   it('текст в строке ввода', () => {
     expect(read('claude', 'input')).toEqual({ kind: 'idle', mode: 'auto', input: 'hello draft text' });
     expect(read('claude', 'input-multiline').input).toBe(

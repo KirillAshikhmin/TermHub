@@ -32,6 +32,8 @@ interface Row {
   text: string;
   dim: Set<number>;
   lit: Set<number>;
+  /** Номера знаков, нарисованных в обратном видео (SGR 7): так курсор накрывает знак. */
+  rev: Set<number>;
   /** В строке есть оформление. */
   styled: boolean;
   /** Строка с оформлением, в которой ни за первым знаком, ни за пробелом после него нет
@@ -83,8 +85,10 @@ function strip(line: string): Row {
   let text = '';
   const dim = new Set<number>();
   const lit = new Set<number>();
+  const rev = new Set<number>();
   let faint = false;
   let back = false;
+  let reverse = false;
   let inks = 0;
   let styled = false;
   let ink = 'default';
@@ -102,10 +106,12 @@ function strip(line: string): Row {
         seamAt = text.length;
         if (seamAt === 1 || seamAt === 2) seam = true;
         if (found[2] === 'm') {
-          faint = nextFaint(found[1] ?? '', faint);
-          back = nextBack(found[1] ?? '', back);
-          if (setsInk(found[1] ?? '')) inks++;
-          const next = inkOf(found[1] ?? '', ink);
+          const params = found[1] ?? '';
+          faint = nextFaint(params, faint);
+          back = nextBack(params, back);
+          reverse = nextReverse(params, reverse);
+          if (setsInk(params)) inks++;
+          const next = inkOf(params, ink);
           if (next !== ink) {
             ink = next;
             inkSeams.push({ at: text.length, ink });
@@ -117,10 +123,11 @@ function strip(line: string): Row {
     }
     if (faint) dim.add(text.length);
     if (back) lit.add(text.length);
+    if (reverse) rev.add(text.length);
     text += line[i];
     i++;
   }
-  return { text: text.replace(/\s+$/u, ''), dim, lit, inks, styled, glued: styled && !seam && text.length > 2, ...(inkSeams.length > 0 ? { inkSeams } : {}) };
+  return { text: text.replace(/\s+$/u, ''), dim, lit, rev, inks, styled, glued: styled && !seam && text.length > 2, ...(inkSeams.length > 0 ? { inkSeams } : {}) };
 }
 
 /** Цвет текста после SGR-последовательности: 'default', параметры `38;5;N`/`38;2;…` либо
@@ -189,6 +196,19 @@ function nextFaint(params: string, faint: boolean): boolean {
     else if (code === 2) faint = true;
   }
   return faint;
+}
+
+/** Обратное видео после SGR-последовательности: 7 включает, 27 и 0 снимают. */
+function nextReverse(params: string, reverse: boolean): boolean {
+  const parts = params.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const code = parts[i] === '' ? 0 : Number(parts[i]);
+    if (code === 38 || code === 48 || code === 58) {
+      i += parts[i + 1] === '5' ? 2 : parts[i + 1] === '2' ? 4 : 0;
+    } else if (code === 0 || code === 27) reverse = false;
+    else if (code === 7) reverse = true;
+  }
+  return reverse;
 }
 
 function blank(row: Row | undefined): boolean {
@@ -1028,9 +1048,11 @@ function readBox(
   // Заглушка нарисована тусклым (обычно) либо тем же нестандартным цветом, что сам знак
   // ввода, без смены цвета: набранный текст Claude всегда получает собственный яркий цвет
   // (`38;5;231`), а серый блок целиком — подсказка. «Press up to edit queued messages»
-  // бывает нарисована и так, и так.
+  // бывает нарисована и так, и так. С Claude 2.1.337 курсорный блок (обратное видео)
+  // накрывает первую букву тусклой подсказки — тогда тусклым нарисован остаток текста.
   const placeholder =
     head.dim.has(start) ||
+    (head.rev.has(start) && [...head.dim].some((at) => at > start)) ||
     (inkAt(head, start) !== 'default' && inkAt(head, start) === inkAt(head, start - 2));
   // Рамка `border` (opencode): строки разговора выглядят так же, как строка ввода
   // (`  ┃  текст`), и «набранное в терминале» из экрана не вычленить — текст строки ввода
