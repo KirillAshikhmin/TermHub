@@ -27,7 +27,7 @@ import type { CodexQuestionReply, ToolDetail } from '@termhub/protocol/chat';
 import { RICH_ASSET_CHUNK, type AssetChunkResult, type RichActivity, type RichAsset, type RichSource } from '@termhub/protocol/rich';
 
 import type { AgentKind, FailureReason } from './agent-transcript.js';
-import { richRecord, richText, opencodeAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
+import { richRecord, richText, opencodeAssets, opencodeUserAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
 
 /** Агенты, чья беседа — файл строк JSON: его и читает `readFeed`. */
 export type FileAgent = Exclude<AgentKind, 'opencode'>;
@@ -1303,7 +1303,11 @@ export function fromOpencode(type: string, data: string, id: string, parts?: Arr
   const done = (entries: FeedEntry[], pending = false) => ({ entries, broken: false, pending });
   if (type === 'user') {
     const words = humanWords(str(rec.text));
-    return done(words ? [make(base, 0, 'human', words)] : []);
+    const files = opencodeUserAssets(rec.files);
+    if (!words && files.length === 0) return done([]);
+    const entry = make(base, 0, 'human', words);
+    if (files.length) entry.assets = files.map((p) => p.asset);
+    return done([entry]);
   }
   if (type === 'assistant') {
     const out: FeedEntry[] = [];

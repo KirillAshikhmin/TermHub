@@ -387,4 +387,45 @@ describe('readOpencodeFeed: картинки вызовов', () => {
     expect(await readOpencodeAsset(file, SES, `${OTHER}:6`, 0, 0)).toMatchObject({ ok: false, reason: 'cursor-stale' });
     expect(await readOpencodeAsset(path.join(dir, 'missing-assets.db'), SES, `${SES}:6`, 0, 0)).toMatchObject({ ok: false, reason: 'no-transcript' });
   });
+
+  it('вложения реплики человека (files) — картинки с именем, байты из data', async () => {
+    const file = db('user-assets', [{
+      type: 'user',
+      seq: 4,
+      data: {
+        time: { created: T0 + 4 },
+        text: '[Image 1] смотри',
+        files: [
+          { name: 'paste-1.png', mime: 'image/jpeg', data: PNG, source: { type: 'uri', uri: 'file:///tmp/paste-1.png' }, mention: { start: 0, end: 9, text: '[Image 1]' } },
+          { name: 'notes.txt', mime: 'text/plain', data: 'aGVsbG8=' },
+          { name: 'no-data.png', mime: 'image/png', source: { type: 'uri', uri: 'file:///tmp/pics/no-data.png' } },
+        ],
+      },
+    }]);
+    const r = page(await readOpencodeFeed(file, SES));
+    expect(r.entries).toHaveLength(1);
+    const e = r.entries[0];
+    expect(e).toMatchObject({ kind: 'human', text: '[Image 1] смотри' });
+    // Не-картинка вложением не становится; картинка без байтов остаётся путём файла.
+    expect(e.assets).toHaveLength(2);
+    expect(e.assets?.[0]).toMatchObject({ kind: 'image', name: 'paste-1.png', mime: 'image/jpeg', size: PNG_BYTES.length });
+    expect(e.assets?.[0].ref).toEqual({ cursor: `${SES}:4`, index: 0 });
+    expect(e.assets?.[1]).toMatchObject({ kind: 'image', name: 'no-data.png', path: '/tmp/pics/no-data.png' });
+    const bytes = await readOpencodeAsset(file, SES, `${SES}:4`, 0, 0);
+    if (!bytes.ok) throw new Error(`expected ok: ${JSON.stringify(bytes)}`);
+    expect(bytes).toMatchObject({ mime: 'image/jpeg', size: PNG_BYTES.length, offset: 0, eof: true });
+    expect(bytes.data).toBe(PNG);
+  });
+
+  it('реплика только с картинками, без текста, — запись всё равно есть', async () => {
+    const file = db('user-assets-only', [{
+      type: 'user',
+      seq: 4,
+      data: { time: { created: T0 + 4 }, text: '', files: [{ name: 'shot.png', mime: 'image/png', data: PNG }] },
+    }]);
+    const r = page(await readOpencodeFeed(file, SES));
+    expect(r.entries).toHaveLength(1);
+    expect(r.entries[0]).toMatchObject({ kind: 'human', text: '' });
+    expect(r.entries[0].assets).toMatchObject([{ kind: 'image', name: 'shot.png', mime: 'image/png' }]);
+  });
 });

@@ -198,6 +198,51 @@ export function opencodeAssets(content: unknown): RecordAsset[][] {
   return groups;
 }
 
+/** Вложения реплики человека в opencode: `files` сообщения несут готовые байты (`data` в
+ *  base64), mime, имя и источник (`source.uri`). Картинки берутся по mime или расширению
+ *  имени; байты — тем же `ref`, что у вызовов (`readOpencodeAsset`). Без байтов остаётся
+ *  путь файла из source.uri. */
+export function opencodeUserAssets(files: unknown): RecordAsset[] {
+  const out: RecordAsset[] = [];
+  if (!Array.isArray(files)) return out;
+  let index = 0;
+  for (const item of files.slice(0, MAX_ASSETS)) {
+    const b = rec(item);
+    if (!b) continue;
+    const source = rec(b.source);
+    const sourcePath = path(source?.uri);
+    const name = text(b.name, 256) ?? (sourcePath ? text(sourcePath.split('/').at(-1), 256) : undefined);
+    const raw = typeof b.data === 'string' ? b.data : undefined;
+    const embedded = raw?.startsWith('data:') ? dataUri(raw) : undefined;
+    const mediaType = mime(b.mime) ?? embedded?.mime;
+    const isImage = mediaType?.startsWith('image/') === true || IMAGE_NAME_RE.test(name ?? '');
+    if (!isImage) continue;
+    const encoded = embedded?.data ?? (raw !== undefined && !raw.startsWith('data:') ? raw : undefined);
+    const asset: RichAsset = { kind: 'image' };
+    if (name) asset.name = name;
+    if (mediaType) asset.mime = mediaType;
+    const part: RecordAsset = { asset, index: index++ };
+    if (encoded !== undefined) {
+      const size = base64Size(encoded);
+      if (size === undefined) asset.unavailable = 'invalid';
+      else {
+        asset.size = size;
+        if (size > RICH_ASSET_LIMIT) asset.unavailable = 'too-large';
+        else {
+          asset.ref = { cursor: '', index: part.index };
+          part.encoded = encoded;
+        }
+      }
+    } else if (sourcePath) {
+      asset.path = sourcePath;
+    } else {
+      asset.unavailable = 'unsupported';
+    }
+    out.push(part);
+  }
+  return out;
+}
+
 function status(value: unknown): RichTaskStatus | undefined {
   return ['pending', 'in_progress', 'completed', 'deleted'].includes(String(value)) ? value as RichTaskStatus : undefined;
 }

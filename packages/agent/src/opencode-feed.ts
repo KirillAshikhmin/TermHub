@@ -16,7 +16,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { RICH_ASSET_CHUNK, type AssetChunkResult } from '@termhub/protocol/rich';
 import { isSchemaError, opencodeDbExists, openOpencodeDb } from './opencode-db.js';
-import { opencodeAssets } from './transcript-rich.js';
+import { opencodeAssets, opencodeUserAssets } from './transcript-rich.js';
 import {
   fromOpencode,
   limitOf,
@@ -285,8 +285,11 @@ export async function readOpencodeAsset(
     try { raw = JSON.parse(row.data); } catch { return fail('cursor-stale', 'asset record is unreadable'); }
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
       return fail('cursor-stale', 'asset record is unreadable');
-    const content = parts.length > 0 ? parts : (Array.isArray((raw as Record<string, unknown>).content) ? (raw as Record<string, unknown>).content : []);
-    const part = opencodeAssets(content).flat().find((p) => p.index === index);
+    const rec = raw as Record<string, unknown>;
+    const content = parts.length > 0 ? parts : (Array.isArray(rec.content) ? rec.content : []);
+    // У реплики человека вложения — `files` сообщения, у ответа — картинки вызовов.
+    const list = row.type === 'user' ? opencodeUserAssets(rec.files) : opencodeAssets(content).flat();
+    const part = list.find((p) => p.index === index);
     if (!part) return fail('asset-unavailable', 'asset index is unavailable');
     if (part.asset.unavailable) return fail(part.asset.unavailable, 'asset is unavailable');
     if (!part.asset.ref || part.encoded === undefined) return fail('asset-unavailable', 'asset has no embedded bytes');
