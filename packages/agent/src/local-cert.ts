@@ -55,6 +55,9 @@ export function generateLocalCert(dir = configDir(), keyType: CertKeyType = 'ec'
   const caKey = path.join(dir, 'local-ca-key.pem');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'termhub-cert-'));
   try {
+    // У Common Name предел 64 символа вместе с префиксом и скобками.
+    const prefix = 'TermHub localhost CA (';
+    const host = os.hostname().replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64 - prefix.length - 1);
     fs.writeFileSync(
       path.join(work, 'ca.cnf'),
       [
@@ -63,7 +66,7 @@ export function generateLocalCert(dir = configDir(), keyType: CertKeyType = 'ec'
         'x509_extensions = v3_ca',
         'prompt = no',
         '[dn]',
-        `CN = TermHub localhost CA (${os.hostname()})`,
+        `CN = ${prefix}${host})`,
         '[v3_ca]',
         'basicConstraints = critical, CA:TRUE, pathlen:0',
         'keyUsage = critical, keyCertSign, cRLSign',

@@ -1,6 +1,6 @@
 // Локальные входы агента: сертификат для localhost, выбираемый по имени запроса,
 // и обычный HTTP на loopback. Сертификаты выпускаются настоящим openssl во временный каталог.
-import { describe, it, expect, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -69,6 +69,20 @@ function handshake(port: number, servername: string, ca?: Buffer): Promise<{ sub
 }
 
 describe('сертификат для localhost', () => {
+  it('выпускает локальный сертификат и при длинном имени машины', () => {
+    const work = fs.mkdtempSync(path.join(dir, 'long-host-'));
+    const host = vi.spyOn(os, 'hostname').mockReturnValue('macos-runner-' + 'a'.repeat(48) + '.local');
+    try {
+      const paths = generateLocalCert(work);
+      const ca = new X509Certificate(fs.readFileSync(paths.ca));
+      expect(ca.subject).toMatch(/^CN=TermHub localhost CA \(macos-runner-a+\)$/);
+      expect(ca.subject.slice(3).length).toBeLessThanOrEqual(64);
+      expect(new X509Certificate(fs.readFileSync(paths.cert)).checkIssued(ca)).toBe(true);
+    } finally {
+      host.mockRestore();
+    }
+  });
+
   it('центр годен только для localhost, лист несёт нужные имена, секреты закрыты', () => {
     const ca = new X509Certificate(fs.readFileSync(local.ca));
     const leaf = new X509Certificate(fs.readFileSync(local.cert));
