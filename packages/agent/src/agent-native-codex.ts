@@ -8,12 +8,25 @@ const SELECT = 'enter select · esc back';
 const RATE_LIMIT = 'Approaching rate limits';
 const EFFORT = 'enter default · s session · esc back';
 const AGENTS = '? help  esc back  ↑/↓ move  enter open  n new';
+const STATUS_TABS = '←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close';
 const OPTION = /^\s*(›)?\s*(\d{1,3})\.\s+(.+)$/;
 
-/** Замеры 0.167.0 и 0.172.0. Неизвестный заголовок/подвал не получает клавиш. */
+/** Замеры 0.167.0, 0.172.0 и 0.179.0. Неизвестный заголовок/подвал не получает клавиш. */
 export function readCodexNative(lines: string[], raw?: readonly string[]): NativeSnapshot | undefined {
   if (lines[0]?.trim().startsWith('Agent command center')) return agents(lines, raw);
   const footer = lines.at(-1)?.trim();
+  if (footer === STATUS_TABS) {
+    const header = lastIndex(lines, line => /^>_ Session status\s+v\d+\.\d+\.\d+$/.test(line.trim()));
+    if (header < 0) return;
+    const body = lines.slice(header + 1, -1).join('\n').trim();
+    if (!/^Overview +Configuration +Session *\n/.test(body) || !/^\s*(?:Model|Account|Session):\s+\S/m.test(body)) return;
+    return {
+      menu: { id: 'status', command: 'status', title: 'Session status', body, entries: [], controls: [
+        { id: 'left', label: 'Previous tab' }, { id: 'right', label: 'Next tab' }, { id: 'back', label: 'Close' },
+      ] },
+      keys: { left: '\x1b[D', right: '\x1b[C', back: ESC },
+    };
+  }
   if (footer !== SELECT && footer !== EFFORT) return;
   const at = lastIndex(lines, (line) => line.trim() === RATE_LIMIT
     || /^(?:Select Model and Effort|Select Reasoning Level for .+|Advanced Reasoning|Update Model Permissions|Enable full access\?)$/.test(line.trim()));
@@ -25,9 +38,14 @@ export function readCodexNative(lines: string[], raw?: readonly string[]): Nativ
   const content = lines.slice(at + 1, -1).map((line) => line.slice(inset));
   const first = content.findIndex((line) => OPTION.test(line));
   if (first < 0) return;
-  const entries = numbered(content.slice(first));
+  // В 0.179 видна только часть списка моделей. Стрелки занимают отдельные
+  // строки, номера остаются сквозными даже после прокрутки.
+  const models = title === 'Select Model and Effort';
+  const above = models && content[first - 1]?.trim() === '↑';
+  const below = models && content.at(-1)?.trim() === '↓';
+  const entries = numbered(content.slice(first, below ? -1 : undefined), above);
   if (!entries) return;
-  const body = content.slice(0, first).map((line) => line.trim()).join('\n').trim();
+  const body = content.slice(0, above ? first - 1 : first).map((line) => line.trim()).join('\n').trim();
   const advanced = title === 'Advanced Reasoning';
   const effort = title.startsWith('Select Reasoning Level for ');
   const permissions = title === 'Update Model Permissions' || fullAccess;
@@ -62,13 +80,16 @@ export function readCodexNative(lines: string[], raw?: readonly string[]): Nativ
   };
 }
 
-function numbered(lines: string[]): NativeEntry[] | undefined {
+function numbered(lines: string[], scrolled = false): NativeEntry[] | undefined {
   const entries: NativeEntry[] = [];
   for (const line of lines) {
     if (!line.trim()) continue;
     const match = OPTION.exec(line);
     if (match) {
-      if (Number(match[2]) !== entries.length + 1) return;
+      const previous = entries.at(-1);
+      const number = Number(match[2]);
+      if (previous && number !== Number(previous.key) + 1) return;
+      if (!previous && (scrolled ? number <= 1 : number !== 1)) return;
       const [label, ...hint] = match[3]!.split(/ {2,}/);
       entries.push({ key: match[2]!, label: label!, ...(hint.length ? { hint: hint.join(' ') } : {}), ...(match[1] ? { selected: true } : {}) });
     } else if (entries.length && /^\s{6,}\S/.test(line)) {
@@ -85,7 +106,7 @@ function lastIndex(lines: readonly string[], test: (line: string) => boolean): n
 }
 
 function agents(lines: string[], raw?: readonly string[]): NativeSnapshot | undefined {
-  const heading = /^Agent command center\s+Group: (Project)\s+g$/.exec(lines[0]!.trim());
+  const heading = /^Agent command center\s+Group: (Project)\s+⌃?g$/.exec(lines[0]!.trim());
   if (!heading || !/^All \d+\s+Needs you \d+\s+Working \d+\s+Ready \d+\s+Inactive \d+\s+tab\/⇧tab filter$/.test(lines[1]?.trim() ?? '')) return;
   // Названия фильтров остаются одинаковыми; выбранный выделен bold+underline.
   const filters = [...(raw?.[1] ?? '').matchAll(/\x1b\[1;4m\s*(All|Needs you|Working|Ready|Inactive) \d+\s*\x1b\[0m/g)];
@@ -100,7 +121,7 @@ function agents(lines: string[], raw?: readonly string[]): NativeSnapshot | unde
       keys: { back: ESC }, scope,
     };
   }
-  if (footer !== AGENTS) return;
+  if (footer !== AGENTS && footer !== '? help · esc back · ↑/↓ move · enter open · n new') return;
   const entries: NativeEntry[] = [];
   const details: string[] = [];
   let empty = false;
@@ -141,19 +162,23 @@ function agents(lines: string[], raw?: readonly string[]): NativeSnapshot | unde
   };
 }
 
-/** /status и /mcp возвращают текст в историю и обычный composer, а не удерживают меню. */
+/** Встроенные отчёты заканчиваются перед полем ввода вместе с его рамкой и подсказкой. */
 export function readCodexReport(lines: string[], command: NativeCommand): NativeSnapshot | undefined {
   const composer = lastIndex(lines, (line) => /^›(?: |$)/.test(line));
+  let end = composer;
+  if (/^─{8,}$/.test(lines[end - 1] ?? '') && lines[end - 1] === lines[end + 1]) end--;
+  while (end > 0 && !lines[end - 1]!.trim()) end--;
+  if (/^Local\s+⌃x b cycle$/.test(lines[end - 1]?.trim() ?? '')) end--;
   if (command === 'new') {
     if (composer < 0 || !/^›(?: Ask Codex to do anything)?$/.test(lines[composer]!)) return;
-    const blocks = lines.slice(0, composer).join('\n').trim().split(/\n\s*\n/);
+    const blocks = lines.slice(0, end).join('\n').trim().split(/\n\s*\n/);
     const header = blocks.shift()?.split('\n').map((line) => line.trim());
     if (header?.length !== 2 || !/^>_ OpenAI Codex \(v\d+(?:\.\d+)+\)$/.test(header[0]!) ||
         !/^(?:\/|~\/|[A-Za-z]:\\)/.test(header[1]!) || blocks.length > 1 || (blocks[0] && !/^\s*Tip: \S/.test(blocks[0]))) return;
     return { menu: { id: 'new-report', command, title: 'New conversation', entries: [], controls: [], report: true }, keys: {} };
   }
   if (command === 'fork') {
-    let confirmation = composer - 1;
+    let confirmation = end - 1;
     while (confirmation >= 0 && !lines[confirmation]!.trim()) confirmation--;
     if (lines[confirmation]?.trim() !== '• Fork created. You can continue here.') return;
     const origin = lastIndex(lines.slice(0, confirmation), (line) => /^• Thread forked from .+ \([0-9a-f-]{36}\)$/.test(line.trim()));
@@ -162,8 +187,8 @@ export function readCodexReport(lines: string[], command: NativeCommand): Native
   }
   if (command !== 'status' && command !== 'mcp') return;
   const marker = lastIndex(lines, (line) => line.trim() === `/${command}`);
-  if (marker < 0 || composer <= marker) return;
-  const content = lines.slice(marker + 1, composer);
+  if (marker < 0 || end <= marker) return;
+  const content = lines.slice(marker + 1, end);
   if (content.some((line) => /^(?:›|•|\/\w)/.test(line))) return;
   const body = content.join('\n').trim();
   if (command === 'status') {

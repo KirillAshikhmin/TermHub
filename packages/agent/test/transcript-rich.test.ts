@@ -25,6 +25,40 @@ const pageOf = async (file: string, agent: feed.FileAgent, opts?: feed.FeedOptio
 };
 
 describe('rich feed assets', () => {
+  const input = (text: string) => ({ type: 'input_text', text });
+  const user = (...content: unknown[]) => codex({ type: 'message', role: 'user', content });
+  const wrapped = (n: number, path: string, data?: string) => [
+    input('<image name=[Image #' + n + '] path="' + path + '">'), image(data), input('</image>'),
+  ];
+
+  it('Codex 0.179: pairs image wrappers with their own bytes and hides the transport tags and directories', async () => {
+    const file = put('wrapped.jsonl', [user(
+      ...wrapped(1, '/tmp/private/скрин 1.png'), ...wrapped(2, '/tmp/private/two.png', 'eA=='),
+      input('Сравни [Image #1] и [Image #2]'),
+    )]);
+    const page = await pageOf(file, 'codex');
+    expect(page.entries).toMatchObject([{ kind: 'human', text: 'Сравни [Image #1] и [Image #2]', assets: [
+      { kind: 'image', name: 'скрин 1.png', ref: { cursor: cursor(file), index: 0 } },
+      { kind: 'image', name: 'two.png', ref: { cursor: cursor(file), index: 1 } },
+    ] }]);
+    expect(JSON.stringify(page)).not.toMatch(/private|data:image|aGVsbG8=/);
+    expect(await feed.readAsset(file, 'codex', cursor(file), 1, 0)).toMatchObject({ ok: true, data: 'eA==' });
+  });
+
+  it('keeps image-only messages, explicit names, literal examples and unwrapped images separate', async () => {
+    const literal = '<image name=[Image #1] path="/tmp/example.png">';
+    const file = put('image-only.jsonl', [user(...wrapped(1, '/tmp/one.png')),
+      user(input(literal), input('example'), input('</image>'), image()),
+      user(input(literal), { ...image(), name: 'explicit.png' }, input('</image>'), image()),
+    ]);
+    const { entries } = await pageOf(file, 'codex');
+    expect(entries[0]).toMatchObject({ kind: 'human', text: '', assets: [{ name: 'one.png' }] });
+    expect(entries[1].text).toBe(literal + '\nexample\n</image>');
+    expect(entries[1].assets![0]).not.toHaveProperty('name');
+    expect(entries[2].assets![0].name).toBe('explicit.png');
+    expect(entries[2].assets![1]).not.toHaveProperty('name');
+  });
+
   it('keeps media-only output visible when its call is outside the page and addresses the output bytes', async () => {
     const file = put('output.jsonl', [call, output()]);
     const page = await pageOf(file, 'codex', { limit: 1 });

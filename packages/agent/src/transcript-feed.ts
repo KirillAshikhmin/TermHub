@@ -27,7 +27,7 @@ import type { CodexQuestionReply, ToolDetail } from '@termhub/protocol/chat';
 import { RICH_ASSET_CHUNK, type AssetChunkResult, type RichActivity, type RichAsset, type RichSource } from '@termhub/protocol/rich';
 
 import type { AgentKind, FailureReason } from './agent-transcript.js';
-import { richRecord, richText, opencodeAssets, opencodeUserAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
+import { codexUserContent, richRecord, richText, opencodeAssets, opencodeUserAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
 
 /** Агенты, чья беседа — файл строк JSON: его и читает `readFeed`. */
 export type FileAgent = Exclude<AgentKind, 'opencode'>;
@@ -1078,7 +1078,7 @@ function fromCodex(rec: Record<string, unknown>, offset: number): FeedEntry[] {
     // `developer` — это инструкции окружения, а не реплика человека.
     const kind = payload.role === 'user' ? 'human' : payload.role === 'assistant' ? 'agent' : null;
     if (!kind) return [];
-    const raw = codexText(payload.content);
+    const raw = codexText(kind === 'human' ? codexUserContent(payload.content) : payload.content);
     // Ответ на вопрос очереди — служебная обёртка: он встаёт отметкой у самого вопроса.
     if (kind === 'human' && REPLY_RE.test(raw)) return [];
     const text = kind === 'human' ? humanWords(raw) : raw;

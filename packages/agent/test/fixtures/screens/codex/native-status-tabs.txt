@@ -1,0 +1,40 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.179.0)[0m
+     [2m~/work/project[0m
+
+  [1m[38;2;243;139;168mTip:[0m When voice is available, use [38;2;166;227;161m/voice settings[39m to choose which voice Codex uses in voice mode.
+
+
+  [38;2;99;168;248m>_ [1m[39mSession status[0m                                                                                           [2mv0.179.0[0m
+
+  [1;4m Overview [0m [2m Configuration [0m [2m Session [0m
+
+  [2mModel:               [0mGPT-6.3-Astra[2m (reasoning xhigh, summaries auto)[0m
+  [2mWeekly limit:        [0m[██████████████████░░] 88% left[2m (resets 01:29 on 27 Dec)[0m
+
+
+
+
+  [1m←/→[0;2m tabs · [0;1m↑/↓/j/k[0;2m select · [0;1mc[0;2m copy all · [0;1m]8;;https://chatgpt.com/settings/usage\u[0;2m usage settings]8;;\ · [0;1mesc[0;2m close[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

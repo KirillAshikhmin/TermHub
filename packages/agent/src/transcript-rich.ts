@@ -71,6 +71,29 @@ function dataUri(value: unknown): { mime: string; data: string } | undefined {
   return { mime: mediaType, data: value.slice(comma + 1) };
 }
 
+/** Codex 0.179 хранит путь в отдельном блоке перед картинкой. Снимаем только
+ *  полную тройку, сохраняя индексы блоков и упоминания [Image #N] в тексте.
+ *  Путь служит только подписью: байты по-прежнему читаются из транскрипта. */
+export function codexUserContent(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  let normalized: unknown[] | undefined;
+  for (let i = 1; i < Math.min(content.length - 1, 512); i++) {
+    const image = rec(content[i]);
+    if (image?.type !== 'input_image') continue;
+    const open = rec(content[i - 1]);
+    const close = rec(content[i + 1]);
+    if (open?.type !== 'input_text' || typeof open.text !== 'string' ||
+        close?.type !== 'input_text' || close.text !== '</image>') continue;
+    const match = /^<image name=\[Image #\d+\] path="([^"\r\n]+)">$/.exec(open.text);
+    if (!match) continue;
+    const name = basename(match[1]);
+    normalized ??= content.slice();
+    normalized[i - 1] = normalized[i + 1] = null;
+    if (name && !text(image.name)) normalized[i] = { ...image, name };
+  }
+  return normalized ?? content;
+}
+
 /** Порядок обхода общий для страницы и чтения байтов, номера не зависят от фильтрации. */
 function assetsOf(value: unknown): RecordAsset[] {
   const out: RecordAsset[] = [];
@@ -287,7 +310,8 @@ export function richRecord(record: Rec, agent: 'claude' | 'codex'): RecordRich {
   let content: unknown;
   if (agent === 'claude' && (record.type === 'assistant' || record.type === 'user')) content = message?.content;
   if (agent === 'codex' && record.type === 'response_item' && p) {
-    if (p.type === 'message' && ['user', 'assistant'].includes(String(p.role))) content = p.content;
+    if (p.type === 'message' && p.role === 'user') content = codexUserContent(p.content);
+    else if (p.type === 'message' && p.role === 'assistant') content = p.content;
     else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') content = parsed(p.output);
     else if (p.type === 'function_call' || p.type === 'custom_tool_call') {
       const activity = callActivity(p.name, p.arguments ?? p.input);

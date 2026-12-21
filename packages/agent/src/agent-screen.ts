@@ -49,7 +49,7 @@ interface Row {
 
 /** Строка ввода агента и то, что вокруг неё. */
 interface Box {
-  /** Первая строка блока ввода (у `ruled` — верхняя линейка). */
+  /** Первая строка блока ввода, включая верхнюю линейку, если она есть. */
   top: number;
   /** Строки самого ввода. */
   first: number;
@@ -449,7 +449,7 @@ function popupOf(lines: string[], profile: AgentProfile): { list: ChatCommand[];
   const out: ChatCommand[] = [];
   let more: string[] = [];
   let i = box.top - 1;
-  // У `open` список отделён от строки ввода одной пустой строкой.
+  // У `open` между списком и полем ввода может быть пустая строка.
   if (signs.box === 'open' && blank(rows[i])) i--;
   for (; i >= 0; i--) {
     const text = rows[i]!.text;
@@ -882,7 +882,7 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   }
 
   // `open`: строка ввода — последний на экране блок, начатый знаком ввода с начала строки;
-  // под ним пустая строка и подвал — непрерывные строки с отступом до конца экрана. Подвал
+  // под ним разделитель и подвал — непрерывные строки с отступом до конца экрана. Подвал
   // читается, а не сверяется: строку состояния собирает пользователь, а строка подсказок
   // под ней бывает пустой, с подсказками или с одним уведомлением справа.
   const strange = (): string =>
@@ -892,12 +892,15 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   while (head >= 0 && last - head < reach && !blank(rows[head]) && rows[head]!.text.startsWith('  ')) head--;
   // Низ экрана без отступа — не подвал: переписка, оболочка, диалог.
   if (head === last) return strange();
-  // Над подвалом обязана быть пустая строка: иначе он выше предела или приклеен к тексту.
-  if (head < 0 || !blank(rows[head])) return 'no input frame';
+  // В цветном режиме Codex 0.179 вместо пустых строк рисует пару одинаковых линеек.
+  // Проверки указателя меню и подсказок под полем общие для обоих вариантов.
+  if (head < 0) return 'no input frame';
+  const framed = signs.rule.test(rows[head]!.text);
+  if (!framed && !blank(rows[head])) return 'no input frame';
   const block = rows.slice(head + 1, last + 1).map((row) => row.text);
   // Подсказки меню выглядят как подвал, а указатель списка — как знак ввода.
   if (block.some((text) => signs.notFooter?.test(text))) return strange();
-  const end = lastFilled(rows, head);
+  const end = lastFilled(rows, head - 1);
   if (end < 0) return 'no input frame';
   let first = end;
   let crossedBlank = false;
@@ -914,12 +917,15 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   // В таком случае «подвал» с вариантами или полем заметки не доказывает наличие ввода.
   if (crossedBlank && block.some((text) => optionOf(text, profile) || startsInput(text.trimStart(), signs.prompt, signs.promptFloat))) return strange();
   // Тем же знаком Codex рисует указатель списков и меню. Строку ввода от пункта списка
-  // отличают три вещи. Над строкой ввода всегда пустая строка (или верх экрана): пункт, над
+  // отличают три вещи. Над вводом — граница, пустая строка или верх экрана: пункт, над
   // которым вплотную стоят другие, — список. Знак строки ввода нарисован отдельно от текста
   // (смена оформления за ним или за пробелом), указатель списка — одним куском с пунктом. И
   // в строке без оформления пронумерованный пункт под указателем, у которого ниже стоит ещё
   // один пронумерованный, — варианты меню, а не набранный текст.
-  if (first > 0 && !blank(rows[first - 1])) return 'dialog not recognized';
+  const top = framed ? first - 1 : first;
+  if (framed) {
+    if (rows[top]?.text !== rows[head]!.text) return 'no input frame';
+  } else if (first > 0 && !blank(rows[first - 1])) return 'dialog not recognized';
   if (rows[first]!.glued) return 'dialog not recognized';
   // Правило номеров — только для строки без оформления: там знак от текста не отличить.
   // С оформлением всё уже решено: знак нарисован отдельно — это строка ввода, и
@@ -931,7 +937,7 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
     }
   }
   const footer = block.join('  ');
-  return { top: first, first, last: end, footer, items: itemsOf(footer, profile), lines: block.map((text) => text.trim()) };
+  return { top, first, last: end, footer, items: itemsOf(footer, profile), lines: block.map((text) => text.trim()) };
 }
 
 /** `border` (opencode): полноэкранная рамка с `┃` слева. Низ рамки — строка `╹▀▀▀▀…`

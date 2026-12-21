@@ -148,7 +148,7 @@ export interface ScreenSigns {
    *  обрезает ведущие пробелы перед проверкой. */
   promptFloat?: true;
   /** Как устроена строка ввода: `ruled` — между двумя линейками, подвал под нижней;
-   *  `open` — строка, пустая строка, подвал; `border` — полноэкранная рамка с `┃` слева
+   *  `open` — ввод между пустыми строками или линейками, подвал; `border` — рамка с `┃` слева
    *  (opencode): строка ввода с рамкой, под ней строка состояния, низ рамки, ниже — полоса
    *  с каталогом и клавишами (в подвал не входит). */
   box: 'ruled' | 'open' | 'border';
@@ -232,7 +232,7 @@ export interface AgentProfile {
   agent: AgentId;
   name: string;
   /** Версии, на которых профиль проверен снимками, включительно. */
-  tested: { min: string; max: string };
+  tested: { min: string; max: string; also?: string[] };
   /** Команда панели (`pane_current_command`), под которой идёт агент. Другая — в панели
    *  не агент (оболочка после его выхода), каким бы ни был кадр на экране. */
   command: RegExp;
@@ -481,12 +481,12 @@ const CLAUDE: AgentProfile = {
   },
 };
 
-/** Codex CLI 0.167.0–0.167.2, запущенный пресетом TermHub (`tui.animations=false`,
+/** Codex CLI 0.167.0–0.167.2 и 0.179.0, запущенный пресетом TermHub (`tui.animations=false`,
  *  `--no-alt-screen`). */
 const CODEX: AgentProfile = {
   agent: 'codex',
   name: 'Codex',
-  tested: { min: '0.167.0', max: '0.167.2' },
+  tested: { min: '0.167.0', max: '0.167.2', also: ['0.179.0'] },
   // «codex» (замер 0.167.2: и пока идёт команда оболочки); обёртка npm идёт под node.
   command: /^(?:codex|node)$/,
   keys: {
@@ -521,6 +521,9 @@ const CODEX: AgentProfile = {
     { id: 'plan', label: 'Plan', sign: /\bPlan mode\b/ },
   ],
   models: [
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', match: /^gpt-6\.3-astra$/i },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', match: /^gpt-6\.2-astra$/i },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', match: /^gpt-6\.2-sol$/i },
     { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', match: /^gpt-6\.1-sol$/i },
     { id: 'gpt-6-astra', label: 'GPT-6-Astra', match: /^gpt-6-astra$/i, context: 258400 },
     { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', match: /^gpt-6\.1[- ]terra$/i },
@@ -801,7 +804,8 @@ export function profileOf(agent: AgentId): AgentProfile {
 export function isTested(agent: AgentId, version: string | undefined): boolean {
   const got = parseVersion(version);
   if (!got) return false;
-  const { min, max } = PROFILES[agent].tested;
+  const { min, max, also } = PROFILES[agent].tested;
+  if (also?.includes(got.join('.'))) return true;
   return compare(got, parseVersion(min)!) >= 0 && compare(got, parseVersion(max)!) <= 0;
 }
 

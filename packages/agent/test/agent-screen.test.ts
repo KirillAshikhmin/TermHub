@@ -150,6 +150,9 @@ const KINDS: Record<AgentId, Record<string, ScreenKind>> = {
     input: 'idle',
     'input-multiline': 'idle',
     'input-paragraph': 'idle',
+    'framed-idle': 'idle',
+    'framed-input': 'idle',
+    'framed-slash': 'idle',
     slash: 'idle',
     'slash-filtered': 'idle',
     queued: 'working',
@@ -187,6 +190,36 @@ const KINDS: Record<AgentId, Record<string, ScreenKind>> = {
 };
 
 const AGENTS: AgentId[] = ['claude', 'codex'];
+
+describe('Codex 0.179: ввод между линейками', () => {
+  const profile = profileOf('codex');
+  const lines = shot('codex', 'framed-idle');
+  const prompt = lines.findIndex((line) => line.includes('›'));
+  const box = lines.slice(prompt - 1);
+
+  it('читает заглушку, узкий многострочный ввод и работу над полем', () => {
+    expect(readScreen(lines, profile)).toMatchObject({ kind: 'idle', input: '', model: 'GPT-6.3-Astra' });
+    expect(read('codex', 'framed-input')).toMatchObject({ kind: 'idle', input: 'Первый абзац\n\nПоследняя строка' });
+    const busy = ['Working (22m 18s • esc to interrupt)', '', ...box.map(line => line.replace('Ready', 'Working'))];
+    expect(readScreen(busy, profile)).toMatchObject({ kind: 'working', elapsed: 1338, input: '' });
+    expect(readScreen(busy.slice(2), profile)).toMatchObject({ kind: 'working', status: 'Working' });
+  });
+
+  it('не включает границу в текст и видит список прямо над ней', () => {
+    const slash = shot('codex', 'framed-slash');
+    expect(readScreen(slash, profile)).toMatchObject({ kind: 'idle', input: '/sta' });
+    expect(readPopup(slash, profile).map(item => item.name)).toEqual(['status', 'statusline']);
+    expect(readPopupPick(slash, profile)).toBe('status');
+  });
+
+  it('отказывает на неполной рамке, списке и подсказке диалога', () => {
+    for (const bad of [
+      box.slice(1), [box[0]!, box[1]!, ...box.slice(3)],
+      ['────────', ...box.slice(1)], [box[0]!, '\x1b[7m› select\x1b[0m', ...box.slice(2)],
+      [box[0]!, '› 1. Yes', '  2. No', ...box.slice(2)], [...box.slice(0, 3), '  enter select · esc back'],
+    ]) expect(readScreen(bad, profile).kind).toBe('unknown');
+  });
+});
 
 describe.each(AGENTS)('снимки %s: один набор проверок на обоих агентов', (agent) => {
   const names = Object.keys(KINDS[agent]);

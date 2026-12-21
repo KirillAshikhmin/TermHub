@@ -68,7 +68,7 @@ describe('профиль Codex', () => {
 
   it('модели — из меню /model', () => {
     expect(profile.models.map((m) => m.label)).toContain('GPT-6-Astra');
-    expect(profile.models).toHaveLength(8);
+    expect(profile.models.map((m) => m.label)).toEqual(expect.arrayContaining(['GPT-6.3-Astra', 'GPT-6.2-Astra', 'GPT-6.2-Sol']));
   });
 
   it('команды модели и сжатия', () => {
@@ -76,7 +76,7 @@ describe('профиль Codex', () => {
   });
 
   it('проверенная версия', () => {
-    expect(profile.tested).toEqual({ min: '0.167.0', max: '0.167.2' });
+    expect(profile.tested).toMatchObject({ min: '0.167.0', max: '0.167.2' });
   });
 
   it('запрос работающему агенту: клавиша очереди и безопасное стирание строки — данные профиля', () => {
@@ -225,6 +225,8 @@ describe('isTested', () => {
     expect(isTested('claude', '2.1.322')).toBe(true);
     expect(isTested('codex', '0.167.0')).toBe(true);
     expect(isTested('codex', '0.167.2')).toBe(true);
+    expect(isTested('codex', 'codex-cli 0.179.0')).toBe(true);
+    expect(isTested('codex', '0.179.1')).toBe(false);
   });
 
   it('версия новее проверенной — нет', () => {

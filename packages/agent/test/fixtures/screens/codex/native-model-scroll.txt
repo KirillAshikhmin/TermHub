@@ -1,0 +1,40 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.179.0)[0m
+     [2m~/work/project[0m
+
+  [1m[38;2;243;139;168mTip:[0m Use [38;2;166;227;161m/rename[39m with no arguments to get a suggested name for the current thread.
+
+
+  [1mSelect Model and Effort[0m
+
+
+[1;7m› 1. GPT-6.3-Astra (current)  [0;7mOur most capable and intuitive model.[1m
+[0m  2. GPT-6.2-Astra            [2mPrevious generation model for complex coding and professional work.[0m
+  3. GPT-6.2-Sol              [2mFast, go-to model for coding and everyday work.[0m
+  4. GPT-6.1 Terra            [2mEfficient model that excels at visual understanding and computer use.[0m
+  5. GPT-6.1-Sol              [2mPrevious generation model for coding and everyday work.[0m
+  6. GPT-6-Astra              [2mPrevious generation model for complex coding and professional work.[0m
+  7. GPT-6-Sol                [2mLegacy model for coding and everyday work.[0m
+  8. GPT-6-Luna               [2mFast and affordable model for easier tasks.[0m
+[38;2;99;168;248m↓[39m
+  [1menter[0;2m select · [0;1mesc[0;2m back
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,9 @@
+{
+  "agent": "codex",
+  "version": "0.179.0",
+  "cols": 45,
+  "rows": 25,
+  "alt": false,
+  "capture": "tmux capture-pane -p -e",
+  "tmux": "3.7c"
+}

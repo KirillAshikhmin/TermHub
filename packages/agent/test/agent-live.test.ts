@@ -128,6 +128,24 @@ async function seenQueue(f: Fake): Promise<string> {
   return live.screen.queueStamp!;
 }
 
+it('Codex 0.179: отправляет многострочный текст, если он не изменился перед Enter', async () => {
+  const text = 'Первый абзац\n\nПоследняя строка';
+  const f = fake('codex', 'framed-idle', sent => sent.startsWith('paste:') ? 'framed-input' : 'framed-idle');
+  expect((await act(f, { kind: 'prompt', text })).ok).toBe(true);
+  expect(f.sent).toEqual(['paste:' + text, '\r']);
+  const mismatch = fake('codex', 'framed-idle', () => 'framed-input');
+  const capture = mismatch.src.capture!;
+  let afterPaste = 0;
+  mismatch.src.capture = async session => {
+    const snapshot = await capture(session);
+    if (mismatch.sent.length && ++afterPaste > 1)
+      return { ...snapshot, lines: snapshot.lines.map(line => line.replace('Последняя строка', 'другое')) };
+    return snapshot;
+  };
+  expect(await act(mismatch, { kind: 'prompt', text })).toMatchObject({ ok: false, reason: 'stale' });
+  expect(mismatch.sent).toEqual(['paste:' + text]);
+});
+
 describe('очередь связана с точным снимком, агентом и панелью', () => {
   it('равное число сообщений с другим текстом — stale до первой клавиши', async () => {
     for (const kind of ['unqueue', 'send-now'] as const) {

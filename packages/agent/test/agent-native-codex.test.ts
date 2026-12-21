@@ -1,16 +1,39 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readCodexNative, readCodexReport } from '../src/agent-native-codex.js';
+import { nativeLines } from '../src/agent-native.js';
 
 const raw = (name: string) => readFileSync(new URL(`./fixtures/screens/codex/${name}.txt`, import.meta.url), 'utf8').split('\n');
 const plain = (input: readonly string[]) => {
-  const lines = input.map((line) => line.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trimEnd());
+  const lines = nativeLines(input);
   while (lines.length && !lines.at(-1)!.trim()) lines.pop();
   return lines;
 };
 const menu = (name: string) => readCodexNative(plain(raw(name)), raw(name));
 
 describe('Codex native menu measurements', () => {
+  it('recognizes 0.179 status tabs only with their measured header and controls', () => {
+    const lines = plain(raw('native-status-tabs'));
+    const status = menu('native-status-tabs')!;
+    expect(status?.menu).toMatchObject({ id: 'status', command: 'status', title: 'Session status' });
+    expect(status.menu.body).toContain('GPT-6.3-Astra');
+    expect(status.menu.body).not.toContain('Tip:');
+    expect(status.keys).toEqual({ left: '\x1b[D', right: '\x1b[C', back: '\x1b' });
+    expect(readCodexNative(lines.slice(0, -1))).toBeUndefined();
+    expect(readCodexNative(lines.map(line => line.replace('Session status', 'Something else')))).toBeUndefined();
+    expect(readCodexNative(lines.map(line => line.replace('Configuration', 'Different tab')))).toBeUndefined();
+  });
+
+  it('allows contiguous visible model rows only with matching scroll markers', () => {
+    const lines = plain(raw('native-model-scroll'));
+    const first = lines.findIndex(line => line.startsWith('› 1.'));
+    expect(menu('native-model-scroll')?.menu.entries[0]).toMatchObject({ key: '1', selected: true });
+    const scrolled = [...lines.slice(0, first), '↑', ...lines.slice(first + 1, -2), '› 9. GPT-5.6-Luna', lines.at(-1)!];
+    expect(readCodexNative(scrolled)?.menu.entries.at(-1)).toMatchObject({ key: '9', selected: true });
+    expect(readCodexNative(scrolled.filter(line => line !== '↑'))).toBeUndefined();
+    expect(readCodexNative(scrolled.filter(line => !line.includes('3. GPT-6.2')))).toBeUndefined();
+  });
+
   it('recognizes the rate-limit offer from the screenshot and keeps both choices to stay on the current model', () => {
     const lines = plain(readFileSync(new URL('./fixtures/codex-rate-limit.txt', import.meta.url), 'utf8').split('\n'));
     const result = readCodexNative(lines);
@@ -94,6 +117,14 @@ describe('Codex native menu measurements', () => {
 });
 
 describe('Codex agent command center', () => {
+  it('recognizes the 0.179 group shortcut and dot-separated footer', () => {
+    const updated = raw('native-agents-multiple').map(line => line.replace('Group: Project  g', 'Group: Project  ⌃g'));
+    const lines = plain(updated);
+    lines[lines.length - 1] = '  ? help · esc back · ↑/↓ move · enter open · n new';
+    expect(readCodexNative(lines, updated)?.menu.entries).toHaveLength(4);
+    expect(readCodexNative([...lines.slice(0, -1), '  ? help · esc back'], updated)).toBeUndefined();
+  });
+
   it('reads focus and task details without turning changing Updated times into identity', () => {
     const initial = menu('native-agents-multiple')!;
     expect(initial?.menu).toMatchObject({ id: 'agents', command: 'tasks', title: 'Agent command center', canMove: true });
@@ -142,6 +173,16 @@ describe('Codex agent command center', () => {
 });
 
 describe('Codex inline reports', () => {
+  it('separates the 0.179 composer and Local shortcut from inline reports', () => {
+    expect(readCodexReport(plain(raw('framed-idle')), 'new')?.menu.report).toBe(true);
+    const frame = plain(raw('framed-idle')).slice(-6);
+    const fork = plain(raw('native-fork'));
+    const end = fork.findLastIndex(line => line.startsWith('› '));
+    const before = fork.slice(0, end);
+    expect(readCodexReport([...before, ...frame], 'fork')?.menu.report).toBe(true);
+    expect(readCodexReport([...before, '• Unexpected reply', ...frame], 'fork')).toBeUndefined();
+  });
+
   it('confirms a fork only from the measured success marker immediately before the composer', () => {
     const measured = plain(raw('native-fork'));
     const report = readCodexReport(measured, 'fork');
