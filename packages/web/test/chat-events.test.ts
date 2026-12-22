@@ -442,3 +442,46 @@ describe('кнопки шапки переписки', () => {
     feed.teardown();
   });
 });
+
+it('мобильный чат: одна шапка, раскрываемые инструменты, контекст рядом со статусом', async () => {
+  const match = window.matchMedia;
+  const media = Object.assign(new EventTarget(), { matches: true });
+  window.matchMedia = ((query: string) => query.includes('coarse') ? media : match.call(window, query)) as typeof window.matchMedia;
+  try {
+    await open();
+    const header = q('.th-feed__head')!;
+    expect(header.querySelector('.th-chat-results__toggle')).not.toBeNull();
+    expect(header.querySelector('[data-toggle="search"]')).not.toBeNull();
+    const more = q<HTMLButtonElement>('.th-feed__more')!;
+    const extra = q('.th-feed__extra')!;
+    expect(extra.hidden).toBe(true);
+    more.click();
+    expect(extra.hidden).toBe(false);
+    expect(extra.querySelector('[data-toggle="thinking"]')).not.toBeNull();
+    expect(extra.querySelector('[data-save-offline]')).not.toBeNull();
+    more.click();
+    expect(extra.hidden).toBe(true);
+    expect(q('.th-live__bar .th-live__ctx')).not.toBeNull();
+    const settings = q<HTMLButtonElement>('.th-live__settings')!;
+    const controls = q('.th-live__controls')!;
+    expect(controls.hidden).toBe(true);
+    settings.click();
+    expect(settings.getAttribute('aria-expanded')).toBe('true');
+    expect(controls.hidden).toBe(false);
+    expect(controls.querySelector('.th-live__model')).not.toBeNull();
+    controls.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(controls.hidden).toBe(true);
+    expect(document.activeElement).toBe(settings);
+    const results = header.querySelector('.th-chat-results__toggle');
+    media.matches = false; media.dispatchEvent(new Event('change'));
+    expect(controls.hidden).toBe(false);
+    expect(controls.querySelector('.th-live__ctx')).not.toBeNull();
+    expect(q('.th-chat__meta .th-chat-results__toggle')).toBe(results);
+    expect(header.querySelector('[data-toggle="thinking"]')).not.toBeNull();
+    expect(header.querySelector('[data-save-offline]')).not.toBeNull();
+    media.matches = true; media.dispatchEvent(new Event('change'));
+    expect(controls.hidden).toBe(true);
+    expect(qa('.th-chat-results__toggle')).toHaveLength(1);
+    expect(header.querySelector('.th-chat-results__toggle')).toBe(results);
+  } finally { window.matchMedia = match; }
+});

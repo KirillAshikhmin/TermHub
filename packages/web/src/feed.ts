@@ -38,6 +38,7 @@ import type { FeedEntry, FeedOptions, FeedPage, FeedResult, Transport } from './
 import { errorScreen, iconButton, renderHoloBar, svgIcon, wireToolbar, toast } from './ui';
 import { allTokens, formatDuration, formatElapsed, formatTokens, sessionUsage } from './usage';
 import { whenCap } from './capabilities';
+import { compactPanel } from './chat-panel';
 
 /** Размер страницы: хвост открывается быстро, листание тянет такими же кусками. */
 const LIMIT = 100;
@@ -193,6 +194,8 @@ function failureText(res: { reason: string; detail: string }): string {
 /** Режим «переписка внутри чата»: каркас сессии (полоса сессий, Holo-бар) держит чат,
  *  а лента даёт только список — с оформлением, раскрытием действий и ссылками. */
 export interface FeedChatOptions {
+  /** На телефоне результаты открываются прямо из шапки ленты. */
+  resultsButton?: HTMLButtonElement;
   /** Куда вести пути из текста; `ready` закрывается, когда корни известны. */
   linker: PathLinker & { ready: Promise<void> };
   /** Связь с агентом пропала (`false`) или вернулась (`true`): переписка остаётся на экране. */
@@ -311,8 +314,8 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
     press(thinkingBtn, toggle.checked);
     press(actionsBtn, actionsToggle.checked);
   };
+  const tools = document.createElement('span');
   if (chat) {
-    const tools = document.createElement('span');
     tools.className = 'th-feed__tools';
     tools.append(searchBtn, thinkingBtn, actionsBtn);
     if (imageToggle) tools.append(imageToggle.button);
@@ -1696,6 +1699,27 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   saveOffline.classList.add('th-feed__tool'); saveOffline.dataset.saveOffline = '';
   head.append(saveOffline);
 
+  const extra = document.createElement('div');
+  extra.className = 'th-feed__extra';
+  const resultHost = chat?.resultsButton?.parentElement;
+  const more = chat && compactPanel(extra, 'dots', t('feed.moreTools'), (mobile, toggle) => {
+    toggle.classList.add('th-feed__more');
+    head.classList.toggle('is-compact', mobile);
+    const filters = [thinkingBtn, actionsBtn, ...(imageToggle ? [imageToggle.button] : [])];
+    if (mobile) {
+      if (chat.resultsButton) agentEl.after(chat.resultsButton);
+      head.append(toggle);
+      extra.append(usageEl, ...filters, saveOffline);
+      head.after(extra);
+    } else {
+      if (chat.resultsButton) resultHost?.append(chat.resultsButton);
+      tools.before(usageEl);
+      stopSlot.before(...filters);
+      head.append(saveOffline);
+      extra.remove();
+    }
+  }, false);
+
   return {
     el: main,
     searchSlot,
@@ -1733,6 +1757,7 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
       window.clearTimeout(searchTimer);
       document.removeEventListener('visibilitychange', fillViewport);
       heightWatch?.disconnect();
+      more?.teardown();
       imageToggle?.teardown();
       actionGroups?.reset();
       entryNodes.clear();

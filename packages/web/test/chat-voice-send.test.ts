@@ -155,3 +155,95 @@ describe('send while recording', () => {
     expect(f.field.value).toBe(kind === 'conversation' ? 'Другая беседа' : '');
   });
 });
+
+describe('общая кнопка голоса и отправки на телефоне', () => {
+  const match = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({ matches: query.includes('coarse') })) as typeof window.matchMedia;
+  });
+  afterEach(() => { window.matchMedia = match; vi.useRealTimers(); });
+  const pointer = (button: HTMLElement, type: string, id = 1, x = 200) =>
+    button.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', button: 0, clientX: x, bubbles: true, cancelable: true }));
+
+  it('удержание записывает, отпускание после распознавания отправляет ровно один раз', async () => {
+    const f = fixture(); await flush();
+    expect(f.mic).toBeNull();
+    expect(f.send.disabled).toBe(false);
+    pointer(f.send, 'pointerdown'); await flush();
+    expect(recordVoice).toHaveBeenCalledOnce();
+    pointer(f.send, 'pointerup', 2);
+    expect(f.stop).not.toHaveBeenCalled();
+    pointer(f.send, 'pointerup'); pointer(f.send, 'lostpointercapture');
+    f.send.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await f.pending();
+    expect(f.actions).toEqual([]);
+    await f.resolve();
+    expect(f.stop).toHaveBeenCalledOnce();
+    expect(f.actions).toEqual([{ kind: 'prompt', text: 'Распознанное сообщение', key: expect.any(String) }]);
+  });
+
+  it('короткое касание отправляет текст без запроса доступа к микрофону', async () => {
+    const f = fixture(); await flush(); f.composer.setText('Текст');
+    pointer(f.send, 'pointerdown'); pointer(f.send, 'pointerup'); f.send.click(); await flush();
+    expect(recordVoice).not.toHaveBeenCalled();
+    expect(f.messages).toEqual(['Текст']);
+  });
+
+  it('удержание с черновиком добавляет диктовку и не отправляет исходный текст отдельно', async () => {
+    const f = fixture(); await flush(); f.composer.setText('Начало');
+    vi.useFakeTimers();
+    pointer(f.send, 'pointerdown');
+    await vi.advanceTimersByTimeAsync(350);
+    pointer(f.send, 'pointerup'); f.send.click();
+    vi.useRealTimers();
+    await f.pending();
+    expect(f.messages).toEqual([]);
+    await f.resolve();
+    expect(f.messages).toEqual(['Начало Распознанное сообщение']);
+  });
+
+  it('отпускание останавливает микрофон сразу, даже когда проверка сервиса ещё идёт', async () => {
+    const f = fixture(); await flush();
+    let checked!: (result: VoiceResult) => void;
+    f.voice.mockImplementationOnce(() => new Promise(resolve => { checked = resolve; }));
+    pointer(f.send, 'pointerdown'); await flush();
+    pointer(f.send, 'pointerup'); await flush();
+    expect(f.stop).toHaveBeenCalledOnce();
+    expect(f.voice).toHaveBeenCalledOnce();
+    checked({ ok: true, agent: 'codex', stamp: 'stamp' });
+    await f.pending(); await f.resolve();
+    expect(f.messages).toEqual(['Распознанное сообщение']);
+  });
+
+  it('при смене чата до срабатывания удержания не записывает и не отправляет новый черновик', async () => {
+    const f = fixture(); await flush(); f.composer.setText('Первый');
+    vi.useFakeTimers();
+    pointer(f.send, 'pointerdown');
+    f.composer.conversationChanged(); f.composer.setText('Другой чат');
+    await vi.advanceTimersByTimeAsync(350);
+    pointer(f.send, 'pointerup'); f.send.click();
+    expect(recordVoice).not.toHaveBeenCalled();
+    expect(f.messages).toEqual([]);
+    expect(f.field.value).toBe('Другой чат');
+  });
+
+  it.each(['pointercancel', 'lostpointercapture', 'pointermove'])('при %s отменяет без отправки', async event => {
+    const f = fixture(); await flush();
+    pointer(f.send, 'pointerdown'); await flush();
+    pointer(f.send, event, 1, 50); pointer(f.send, 'pointerup'); f.send.click(); await flush();
+    expect(f.cancel).toHaveBeenCalled();
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.messages).toEqual([]);
+  });
+
+  it('отпускание до разрешения микрофона не оставляет запись включённой', async () => {
+    const f = fixture(); await flush();
+    let ready!: () => void;
+    vi.mocked(recordVoice).mockImplementationOnce(() => new Promise(resolve => {
+      ready = () => resolve({ stop: f.stop, cancel: f.cancel });
+    }));
+    pointer(f.send, 'pointerdown'); pointer(f.send, 'pointerup'); ready(); await flush();
+    expect(f.cancel).toHaveBeenCalled();
+    expect(f.messages).toEqual([]);
+  });
+});

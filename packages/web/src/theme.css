@@ -4502,6 +4502,48 @@ main.th-feed {
   margin-left: auto;
   flex-shrink: 0;
 }
+/* Одна строка вместо отдельных рядов с результатами, расходом и кнопками. */
+.th-chat__meta:has(> .th-chat-activity[hidden]):not(:has(> .th-chat-results__toggle)) {
+  display: none;
+}
+.th-chat__meta:not(:has(> .th-chat-results__toggle)) .th-chat-activity__summary {
+  padding-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.th-feed__head.is-compact {
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 0 6px 0 12px;
+}
+.th-feed__head.is-compact .th-feed__agent {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.th-feed__head.is-compact .th-chat-results__toggle {
+  margin-left: 6px;
+  min-height: 44px;
+  color: var(--text-dim);
+}
+.th-feed__head.is-compact .th-chat-results__toggle[aria-expanded=true] { color: var(--accent); }
+.th-feed__more .th-icon { transform: rotate(90deg); }
+.th-feed__extra {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.th-feed__extra .th-feed__usage {
+  flex: 1 0 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.th-feed__extra .th-iconbtn { flex: 1; }
 /* Описание действия словами агента — первой строкой, «инструмент аргумент» — второй. */
 .th-feed__entry--tool.has-desc,
 .th-feed__entry--tool.has-desc > .th-tool__head {
@@ -4797,6 +4839,46 @@ main.th-feed {
   flex: 1 0 auto;
   color: var(--text-dim);
   white-space: nowrap;
+}
+.th-chat__state .th-live__bar.is-compact {
+  display: flex;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.th-live__bar.is-compact .th-live__ctx {
+  flex: none;
+  margin-left: auto;
+}
+.th-live__bar.is-compact .th-live__queued:not([hidden]) ~ .th-live__ctx .th-live__ctx-today {
+  display: none;
+}
+@media (max-width: 360px) {
+  .th-live__bar.is-compact .th-live__queued:not([hidden]) ~ .th-live__ctx .th-live__ctx-title {
+    display: none;
+  }
+}
+.th-live__settings {
+  flex: none;
+  margin: 0 -6px 0 0;
+  min-width: 44px;
+  min-height: 44px;
+}
+.th-live__settings .th-icon { width: 18px; height: 18px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .th-chat__state { padding-block: 0; }
+  .th-chat .th-live__controls {
+    gap: 6px;
+    padding: 0 10px 6px;
+    flex: none;
+    max-height: 32dvh;
+    overflow: auto;
+  }
+  .th-chat .th-live__controls > :is(button,select) {
+    min-height: 44px;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+  .th-chat .th-composer { padding: 2px 8px calc(6px + env(safe-area-inset-bottom)); }
 }
 /* Фоновая работа агента: метки в ряду управления и лист со списком агентов. */
 .th-live__bg {
@@ -5823,13 +5905,6 @@ main.th-feed--chat {
   align-items: flex-end;
   gap: 6px;
   min-width: 0;
-}
-/* Телефон: «прикрепить» и «камера» — отдельной строкой над полем (собирает chat-composer),
-   чтобы поле ввода не сжимали четыре кнопки подряд. */
-.th-composer__tools {
-  display: flex;
-  gap: 6px;
-  padding: 0 2px;
 }
 .th-composer__field {
   flex: 1;

@@ -22,6 +22,7 @@ import type {
 } from '@termhub/protocol/chat';
 
 import { mountChatTerm, type ChatTermHandle } from './chat-term';
+import { compactPanel } from './chat-panel';
 import { mountResume } from './chat-resume';
 import { mountNative } from './chat-native';
 import { noteFailure, noteUnknown, versionNoticeDue } from './chat-health';
@@ -208,6 +209,10 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     }
   });
   const ctxEl = el('span', 'th-live__ctx');
+  const ctxTitle = el('span', 'th-live__ctx-title', t('chat.live.ctx') + ' ');
+  const ctxValue = el('span', 'th-live__ctx-value');
+  const ctxToday = el('span', 'th-live__ctx-today');
+  ctxEl.append(ctxTitle, ctxValue, ctxToday);
   const compactBtn = button('th-live__compact', t('chat.live.compact'), () => void ui({ kind: 'compact' }));
   compactBtn.title = t('chat.live.compactTitle');
   const termBtn = button('th-live__term-btn', t('chat.live.showTerm'), () => toggleTerminal());
@@ -225,6 +230,13 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
   controls.append(modeSel, modelBtn, commandSel, ctxEl, agentsBtn, shellsEl, bgBtn, compactBtn, termBtn);
   // Ряд управления — над местом вопроса: карточка стоит сразу над полем ввода.
   host.question.before(controls);
+  const settings = compactPanel(controls, 'sliders', t('chat.live.settings'), (mobile, toggle) => {
+    toggle.classList.add('th-live__settings');
+    bar.classList.toggle('is-compact', mobile);
+    if (mobile) bar.append(ctxEl, toggle);
+    else agentsBtn.before(ctxEl);
+  });
+  settings.setAvailable(false);
 
   // Вопрос ждёт, но агент его не показывает: кнопка в месте вопроса, над полем ввода.
   const pendingBtn = button('th-live-q__pending', t('chat.live.pendingQuestion'), () => void showPending());
@@ -593,7 +605,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     return s.models.find((m) => m.id === id)?.label ?? id;
   };
 
-  const contextText = (): { text: string; hint: string } => {
+  const contextText = (): { text: string; today?: string; hint: string } => {
     const ctx = usage?.context;
     if (!ctx) return { text: '—', hint: t('chat.live.ctxNone') };
     const main = ctx.limit ? `${Math.round((ctx.used / ctx.limit) * 100)}%` : formatTokens(ctx.used);
@@ -607,7 +619,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
       output: usage ? formatTokens(usage.total.output) : '—',
       today,
     };
-    return { text: `${main} · ${today}`, hint: t(ctx.limit ? 'chat.live.ctxHint' : 'chat.live.ctxHintNoLimit', params) };
+    return { text: main, today, hint: t(ctx.limit ? 'chat.live.ctxHint' : 'chat.live.ctxHintNoLimit', params) };
   };
 
   const render = (): void => {
@@ -643,7 +655,8 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     // Ряд управления: только на узнанном экране ожидания или работы.
     const idleOrWorking = kind === 'idle' || kind === 'working';
     const known = !!kind && KNOWN.includes(kind);
-    controls.hidden = !s;
+    settings.setAvailable(!!s);
+    if (s?.screen.native || s?.screen.resume) settings.close();
     const working = kind === 'working';
     const acting = readOnly || !idleOrWorking;
     modeSel.hidden = acting || !s || s.modes.length === 0;
@@ -680,7 +693,8 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     ctxEl.hidden = !known;
     if (known) {
       const c = contextText();
-      ctxEl.textContent = `${t('chat.live.ctx')} ${c.text}`;
+      ctxValue.textContent = c.text;
+      ctxToday.textContent = c.today ? ` · ${c.today}` : '';
       ctxEl.title = c.hint;
     }
     termBtn.hidden = !s;
@@ -989,6 +1003,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
       term.teardown();
       closeSheet();
       sheet.remove();
+      settings.teardown();
       controls.remove();
       pendingBtn.remove();
       bar.remove();

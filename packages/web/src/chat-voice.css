@@ -10,3 +10,15 @@
 .th-voice__wave svg { display: block; width: 100%; height: 100%; overflow: hidden; }
 .th-voice__wave line { stroke: currentColor; stroke-width: 2.5px; stroke-linecap: round; }
 .is-voice-recording > .th-composer__field { display: none; }
+.th-composer__send.has-hold {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.th-composer__send.has-hold > * { pointer-events: none; }
+.th-composer__send.has-hold.is-recording {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--bg);
+}

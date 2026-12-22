@@ -213,6 +213,29 @@ describe('переписка по ширине и параметры вида', 
 });
 
 describe('шапка переписки: состояние, «Стоп» и кнопки', () => {
+  it('компактный чат не резервирует пустой ряд результатов и держит статус с контекстом в строке', () => {
+    const root = el('main', 'th-chat');
+    document.body.append(root);
+    // happy-dom кэширует :has для родителя, поэтому каждый вариант строим отдельно.
+    const meta = (plan: boolean, results: boolean) => {
+      const box = el('div', 'th-chat__meta', root);
+      el('details', 'th-chat-activity', box).hidden = !plan;
+      if (results) el('button', 'th-chat-results__toggle', box);
+      return getComputedStyle(box).display;
+    };
+    expect(meta(false, false)).toBe('none');
+    expect(meta(true, false)).not.toBe('none');
+    expect(meta(false, true)).not.toBe('none');
+    const head = el('div', 'th-feed__head is-compact', root);
+    expect(getComputedStyle(head).flexWrap).toBe('nowrap');
+    const bar = el('span', 'th-live__bar is-compact', el('div', 'th-chat__state', root));
+    const ctx = el('span', 'th-live__ctx', bar);
+    const settings = el('button', 'th-iconbtn th-live__settings', bar);
+    expect(getComputedStyle(bar).display).toBe('flex');
+    expect(getComputedStyle(ctx).whiteSpace).toBe('nowrap');
+    expect(getComputedStyle(settings).minHeight).toBe('44px');
+  });
+
   it('строка шапки переносится, «Стоп» — красная кнопка ряда без рамки и заливки, не ниже 44 px', () => {
     const head = el('div', 'th-feed__head', chat);
     const slot = el('span', 'th-feed__state', head);

@@ -11,6 +11,8 @@ interface Dict {
 
 const ru: Dict = {
   voice: {
+    hold: 'Удерживайте для записи, отпустите для отправки', withText: 'Отправить текст или удерживать для записи',
+    release: 'Отпустите для отправки', held: 'Запись {time} · Сдвиньте влево для отмены',
     start: 'Голосовой ввод через {agent}', stop: 'Закончить запись', cancel: 'Отменить', close: 'Закрыть',
     preparing: 'Подготовка микрофона · {agent}', recording: 'Запись · {time} / 2:00 · {agent}', transcribing: 'Распознавание · {agent}',
     error: {
@@ -721,6 +723,7 @@ const ru: Dict = {
     thinking: 'Мышление',
     showThinking: 'Показать рассуждения',
     thinkingHelp: 'Показывает сохранённые рассуждения агента, если они доступны в журнале.',
+    moreTools: 'Настройки ленты и статистика',
     showActions: 'Показать действия',
     toggle: {
       search: 'Поиск по беседе',
@@ -809,7 +812,6 @@ const ru: Dict = {
       placeholder: 'Напиши агенту…',
       send: 'Отправить',
       attach: 'Прикрепить файл',
-      camera: 'Снять фото',
       remove: 'Убрать вложение',
       uploading: 'Загружается…',
       uploadFailed: 'Не удалось загрузить «{name}»: {reason}',
@@ -941,6 +943,7 @@ const ru: Dict = {
       modelChange: 'Сменить модель',
       compact: 'Сжать',
       compactTitle: 'Сжать контекст',
+      settings: 'Модель, команды и настройки чата',
       showTerm: 'Показать терминал',
       hideTerm: 'Скрыть терминал',
       stale: 'Вопрос уже не актуален',
@@ -1031,6 +1034,8 @@ const ru: Dict = {
 
 const en: Dict = {
   voice: {
+    hold: 'Hold to record, release to send', withText: 'Send text or hold to record',
+    release: 'Release to send', held: 'Recording {time} · Slide left to cancel',
     start: 'Voice input via {agent}', stop: 'Finish recording', cancel: 'Cancel', close: 'Close',
     preparing: 'Preparing microphone · {agent}', recording: 'Recording · {time} / 2:00 · {agent}', transcribing: 'Transcribing · {agent}',
     error: {
@@ -1741,6 +1746,7 @@ const en: Dict = {
     thinking: 'Thinking',
     showThinking: 'Show reasoning',
     thinkingHelp: 'Shows saved agent reasoning when available in the journal.',
+    moreTools: 'Feed options and usage',
     showActions: 'Show actions',
     toggle: {
       search: 'Search the conversation',
@@ -1829,7 +1835,6 @@ const en: Dict = {
       placeholder: 'Write to the agent…',
       send: 'Send',
       attach: 'Attach a file',
-      camera: 'Take a photo',
       remove: 'Remove the attachment',
       uploading: 'Uploading…',
       uploadFailed: 'Could not upload “{name}”: {reason}',
@@ -1961,6 +1966,7 @@ const en: Dict = {
       modelChange: 'Change model',
       compact: 'Compact',
       compactTitle: 'Compact the context',
+      settings: 'Model, commands and chat settings',
       showTerm: 'Show terminal',
       hideTerm: 'Hide terminal',
       stale: 'The question is no longer current',

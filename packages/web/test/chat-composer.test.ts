@@ -855,7 +855,7 @@ describe('подсказки «@»', () => {
   });
 });
 
-describe('кнопка камеры (история 28а)', () => {
+describe('вложения в строке ввода', () => {
   const original = window.matchMedia;
   const coarse = (on: boolean): void => {
     window.matchMedia = ((query: string) => ({ matches: on && query.includes('coarse'), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
@@ -871,28 +871,15 @@ describe('кнопка камеры (история 28а)', () => {
     expect(fx.host.querySelector('.th-composer__attach')).not.toBeNull();
   });
 
-  it('на телефоне (грубый указатель) кнопка есть и открывает камеру', () => {
+  it('на телефоне скрепка в строке ввода открывает обычный выбор файлов без отдельной камеры', () => {
     coarse(true);
     fx = mount();
-    const btn = fx.host.querySelector<HTMLButtonElement>('.th-composer__camera')!;
-    expect(btn).not.toBeNull();
-    const input = fx.host.querySelector<HTMLInputElement>('input[capture]')!;
-    expect(input.accept).toBe('image/*');
-    const click = vi.spyOn(input, 'click').mockImplementation(() => {});
-    btn.click();
-    expect(click).toHaveBeenCalledTimes(1);
-  });
-
-  it('на телефоне «прикрепить» и «камера» — отдельной строкой, поле остаётся с отправкой', () => {
-    coarse(true);
-    fx = mount();
-    const tools = fx.host.querySelector('.th-composer__tools')!;
-    expect(tools).not.toBeNull();
-    expect(tools.querySelector('.th-composer__attach')).not.toBeNull();
-    expect(tools.querySelector('.th-composer__camera')).not.toBeNull();
+    expect(fx.host.querySelector('.th-composer__tools, .th-composer__camera, input[capture]')).toBeNull();
     const row = fx.host.querySelector('.th-composer__row')!;
-    expect(row.querySelector('.th-composer__attach')).toBeNull();
-    expect(row.querySelector('.th-composer__camera')).toBeNull();
+    const picker = fx.host.querySelector<HTMLInputElement>('input[type=file]')!;
+    const click = vi.spyOn(picker, 'click').mockImplementation(() => {});
+    row.querySelector<HTMLButtonElement>('.th-composer__attach')!.click();
+    expect(click).toHaveBeenCalledOnce();
     expect(row.querySelector('.th-composer__field')).not.toBeNull();
     expect(row.querySelector('.th-composer__send')).not.toBeNull();
   });

@@ -74,8 +74,6 @@ function attemptKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/** Грубый указатель — телефон и планшет: только там «камера» открывает камеру, а не то
- *  же окно выбора файла, что и «прикрепить». */
 function coarsePointer(): boolean {
   try {
     return window.matchMedia('(pointer: coarse)').matches;
@@ -181,17 +179,6 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   attachBtn.title = t('chat.composer.attach');
   attachBtn.setAttribute('aria-label', t('chat.composer.attach'));
   attachBtn.append(svgIcon('paperclip'));
-  // Камера — только там, где она камера (история 28а): на десктопе её кнопки нет вовсе.
-  const cameraBtn = coarsePointer() ? el('button', 'th-composer__btn th-composer__camera') : null;
-  if (cameraBtn) {
-    cameraBtn.type = 'button';
-    cameraBtn.title = t('chat.composer.camera');
-    cameraBtn.setAttribute('aria-label', t('chat.composer.camera'));
-    cameraBtn.append(svgIcon('camera'));
-  }
-  // Телефон: «прикрепить» и «камера» — отдельной строкой над полем, иначе четыре кнопки
-  // подряд оставляют полю ввода меньше половины ширины экрана.
-  const tools = coarsePointer() ? el('div', 'th-composer__tools') : null;
   const field = el('textarea', 'th-composer__field');
   field.rows = 1;
   field.placeholder = t('chat.composer.placeholder');
@@ -206,17 +193,10 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   picker.type = 'file';
   picker.multiple = true;
   picker.hidden = true;
-  const camera = el('input', 'th-composer__file');
-  camera.type = 'file';
-  camera.accept = 'image/*';
-  camera.setAttribute('capture', 'environment');
-  camera.hidden = true;
   const dropHint = el('div', 'th-composer__drop', t('chat.composer.drop'));
   dropHint.hidden = true;
-  if (tools) tools.append(attachBtn, ...(cameraBtn ? [cameraBtn] : []));
-  else row.append(attachBtn);
-  row.append(field, sendBtn);
-  root.append(suggestEl, attsEl, ...(tools ? [tools] : []), row, picker, camera, dropHint);
+  row.append(attachBtn, field, sendBtn);
+  root.append(suggestEl, attsEl, row, picker, dropHint);
   host.append(root);
 
   // ── Состояние кнопки и высоты ────────────────────────────────────────
@@ -225,9 +205,8 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   const syncSend = (): void => {
     voice?.refresh();
     sendBtn.disabled = blocked || pickingConversation() || !connected() || sending || uploading > 0
-      || (!voice?.canSubmit() && (!!voice?.busy() || field.value.trim() === ''));
+      || (!voice?.holdEnabled() && !voice?.canSubmit() && (!!voice?.busy() || field.value.trim() === ''));
     attachBtn.disabled = !!voice?.busy() || blocked || !connected();
-    if (cameraBtn) cameraBtn.disabled = !!voice?.busy() || blocked || !connected();
   };
   const finishSending = (revision: number): boolean => {
     if (revision !== conversationRevision) return false;
@@ -263,7 +242,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
   };
 
   voice = mountVoice({
-    root, row, field, session, transport,
+    root, row, field, session, transport, holdButton: coarsePointer() ? sendBtn : undefined,
     provider: () => {
       const state = live.state();
       return voiceProviderFor(state?.agent, state?.model);
@@ -418,9 +397,7 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
     if (files.length) attach(files);
   };
   picker.addEventListener('change', () => fromInput(picker));
-  camera.addEventListener('change', () => fromInput(camera));
   attachBtn.addEventListener('click', () => picker.click());
-  cameraBtn?.addEventListener('click', () => camera.click());
 
   field.addEventListener('paste', (e) => {
     const data = (e as ClipboardEvent).clipboardData;
@@ -1213,7 +1190,6 @@ export function mountComposer(host: HTMLElement, session: string, deps: Composer
       blocked = on;
       field.disabled = on;
       attachBtn.disabled = on;
-      if (cameraBtn) cameraBtn.disabled = on;
       root.classList.toggle('is-disabled', on);
       if (on) closeSuggest();
       syncSend();

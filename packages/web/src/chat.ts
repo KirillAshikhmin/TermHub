@@ -189,6 +189,7 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
     onFollowUp: (prompt) => composer?.submitExternal?.(prompt) ?? Promise.resolve(false),
   });
   const feed = mountFeed(thread, session, transport, {
+    resultsButton: results.button,
     onSessionEnded,
     linker: createPathLinker(transport, session),
     images,
