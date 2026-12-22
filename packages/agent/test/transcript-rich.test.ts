@@ -25,11 +25,55 @@ const pageOf = async (file: string, agent: feed.FileAgent, opts?: feed.FeedOptio
 };
 
 describe('rich feed assets', () => {
+  const exec = (id: string) => codex({ type: 'custom_tool_call', name: 'exec', call_id: id, input: 'image(await loadImage())' });
+  const view = (path: string) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id: 'exec-random', path } } });
   const input = (text: string) => ({ type: 'input_text', text });
   const user = (...content: unknown[]) => codex({ type: 'message', role: 'user', content });
   const wrapped = (n: number, path: string, data?: string) => [
     input('<image name=[Image #' + n + '] path="' + path + '">'), image(data), input('</image>'),
   ];
+
+  it('labels the Codex 0.179 exec result from ImageView even if the page starts at the output', async () => {
+    const before = [exec('call1'), view('/private/tmp/cards-verified.png'), { type: 'token_usage_record' }];
+    const file = put('viewed.jsonl', [...before, output([input('Script completed'), image()])]);
+    const at = cursor(file, before.reduce((n, row) => n + Buffer.byteLength(JSON.stringify(row)) + 1, 0));
+    const expected = { kind: 'image', name: 'cards-verified.png', ref: { cursor: at, index: 0 } };
+    for (const opts of [{ limit: 1 }, { after: at, limit: 1 }, { around: at, limit: 2 }]) {
+      const { entries } = await pageOf(file, 'codex', opts);
+      const result = entries.find((e) => e.resultEntry);
+      expect(result?.assets).toMatchObject([expected]);
+      expect(JSON.stringify(result)).not.toMatch(/private|data:image/);
+    }
+    expect(await feed.readDetail(file, 'codex', cursor(file))).toMatchObject({ ok: true, assets: [expected] });
+    expect(await feed.readAsset(file, 'codex', at, 0)).toMatchObject({ ok: true, data: 'aGVsbG8=' });
+  });
+
+  it('pairs multiple views in order, counting only images and preserving explicit names', async () => {
+    const file = put('views.jsonl', [exec('call1'), view('/tmp/a.png'), view('/tmp/снимок 2.png'),
+      output([{ ...image(), name: 'named.png' }, { type: 'audio', data: 'eA==' }, input('next'), image('eA==')])]);
+    const { entries } = await pageOf(file, 'codex');
+    const expected = [{ name: 'named.png' }, { kind: 'audio' }, { name: 'снимок 2.png', ref: { index: 2 } }];
+    expect(entries.at(-1)?.assets).toMatchObject(expected);
+    expect(await feed.readDetail(file, 'codex', cursor(file))).toMatchObject({ assets: expected });
+  });
+
+  it('uses the path of a direct view_image call when no ImageView event was recorded', async () => {
+    const request = codex({ type: 'function_call', name: 'view_image', call_id: 'v', arguments: JSON.stringify({ path: '/private/tmp/direct.png' }) });
+    const result = codex({ type: 'function_call_output', call_id: 'v', output: [image()] });
+    const file = put('direct-view.jsonl', [request, result]);
+    expect((await pageOf(file, 'codex', { limit: 1 })).entries[0].assets).toMatchObject([{ name: 'direct.png' }]);
+    expect(await feed.readDetail(file, 'codex', cursor(file))).toMatchObject({ assets: [{ name: 'direct.png' }] });
+  });
+
+  it('does not borrow a filename from another call, a previous result or ambiguous views', async () => {
+    const file = put('views-mismatch.jsonl', [
+      exec('other'), view('/tmp/unrelated.png'), output(),
+      exec('call1'), view('/tmp/a.png'), view('/tmp/b.png'), output(),
+      exec('call1'), view('/tmp/stale.png'), output([input('no image')]), call, output(),
+    ]);
+    const { entries } = await pageOf(file, 'codex');
+    expect(entries.flatMap(e => e.assets ?? []).map(a => a.name)).toEqual([undefined, undefined, undefined]);
+  });
 
   it('Codex 0.179: pairs image wrappers with their own bytes and hides the transport tags and directories', async () => {
     const file = put('wrapped.jsonl', [user(
@@ -117,17 +161,19 @@ describe('rich feed assets', () => {
   it('reads a >4 MiB media record with a separate bound and advances directly past that record', async () => {
     const data = Buffer.alloc(4 * 1024 * 1024 + 7, 2).toString('base64');
     const row = output([image(data)]);
-    const file = put('huge.jsonl', [row, codex({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'after' }] })]);
-    const page = await pageOf(file, 'codex', { after: cursor(file), limit: 1 });
-    expect(page.entries[0].assets?.[0]).toMatchObject({ size: 4 * 1024 * 1024 + 7, ref: { cursor: cursor(file) } });
-    expect(page.tail).toBe(cursor(file, Buffer.byteLength(JSON.stringify(row)) + 1));
+    const before = [exec('call1'), view('/tmp/huge.png')];
+    const start = before.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r)) + 1, 0);
+    const file = put('huge.jsonl', [...before, row, codex({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'after' }] })]);
+    const page = await pageOf(file, 'codex', { after: cursor(file, start), limit: 1 });
+    expect(page.entries[0].assets?.[0]).toMatchObject({ name: 'huge.png', size: 4 * 1024 * 1024 + 7, ref: { cursor: cursor(file, start) } });
+    expect(page.tail).toBe(cursor(file, start + Buffer.byteLength(JSON.stringify(row)) + 1));
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1024 * 1024);
     const next = await pageOf(file, 'codex', { after: page.tail });
     expect(next.entries.map((e) => e.text)).toEqual(['after']);
-    expect(await feed.readAsset(file, 'codex', cursor(file), 0, 0)).toMatchObject({ ok: true, eof: false, data: Buffer.alloc(65536, 2).toString('base64') });
+    expect(await feed.readAsset(file, 'codex', cursor(file, start), 0, 0)).toMatchObject({ ok: true, eof: false, data: Buffer.alloc(65536, 2).toString('base64') });
     let back = await pageOf(file, 'codex');
     for (let i = 0; i < 4 && !back.entries.some((e) => e.assets?.length); i++) back = await pageOf(file, 'codex', { before: back.head });
-    expect(back.entries.some((e) => e.assets?.[0].size === 4 * 1024 * 1024 + 7)).toBe(true);
+    expect(back.entries.find((e) => e.assets?.length)?.assets?.[0]).toMatchObject({ name: 'huge.png', size: 4 * 1024 * 1024 + 7 });
   });
 
   it('rejects stale and non-line cursors, invalid indices and offsets, and oversized media', async () => {

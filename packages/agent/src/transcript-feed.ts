@@ -27,7 +27,7 @@ import type { CodexQuestionReply, ToolDetail } from '@termhub/protocol/chat';
 import { RICH_ASSET_CHUNK, type AssetChunkResult, type RichActivity, type RichAsset, type RichSource } from '@termhub/protocol/rich';
 
 import type { AgentKind, FailureReason } from './agent-transcript.js';
-import { codexUserContent, richRecord, richText, opencodeAssets, opencodeUserAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
+import { codexImageView, codexUserContent, labelViewedImages, richRecord, richText, opencodeAssets, opencodeUserAssets, RICH_RECORD_LIMIT } from './transcript-rich.js';
 
 /** Агенты, чья беседа — файл строк JSON: его и читает `readFeed`. */
 export type FileAgent = Exclude<AgentKind, 'opencode'>;
@@ -227,9 +227,9 @@ export async function readFeed(
       const half = Math.floor(limit / 2);
       const back =
         half > 0
-          ? assemble(agent, ino, await backSlice(fh, agent, size, at, half), half, true)
+          ? await assemble(fh, agent, ino, await backSlice(fh, agent, size, at, half), half, true)
           : null;
-      const fwd = assemble(agent, ino, await fwdSlice(fh, agent, size, at, limit - half), limit - half, false);
+      const fwd = await assemble(fh, agent, ino, await fwdSlice(fh, agent, size, at, limit - half), limit - half, false);
       return {
         ok: true,
         agent,
@@ -242,9 +242,9 @@ export async function readFeed(
       };
     }
     if (opts.after !== undefined)
-      return assemble(agent, ino, await fwdSlice(fh, agent, size, at, limit), limit, false);
+      return await assemble(fh, agent, ino, await fwdSlice(fh, agent, size, at, limit), limit, false);
     // Хвост и `before` — одно и то же окно, растущее назад: у хвоста оно от конца файла.
-    return assemble(agent, ino, await backSlice(fh, agent, size, at, limit), limit, true);
+    return await assemble(fh, agent, ino, await backSlice(fh, agent, size, at, limit), limit, true);
   } catch (e) {
     return { ok: false, reason: 'lookup-failed', detail: `cannot read ${file}: ${String(e)}` };
   } finally {
@@ -285,14 +285,9 @@ function toolIndexOf(raw: string): number {
 // --- окно чтения ---------------------------------------------------------------------
 
 /** Строка файла с её местом: смещения нужны и курсору, и запасному идентификатору. */
-interface Row {
+interface Row extends Parsed {
   start: number;
   end: number;
-  entries: FeedEntry[];
-  broken: boolean;
-  /** Результат вызова, если строка — вывод инструмента. */
-  results?: { id: string; mark: ToolResult }[];
-  answers?: Answer[];
 }
 
 /** Кусок ленты: строки окна плюс то, что окно успело увидеть о краях файла. */
@@ -540,7 +535,7 @@ function linesOf(
     const end = from + nl + 1;
     if (!(first && dropFirst)) {
       const parsed = classify(buf.toString('utf8', pos, nl), agent, start);
-      rows.push({ start, end, entries: parsed.entries, broken: parsed.broken, results: parsed.results, answers: parsed.answers });
+      rows.push({ start, end, ...parsed });
     }
     first = false;
     lastEnd = end;
@@ -549,16 +544,46 @@ function linesOf(
   return { rows, lastEnd };
 }
 
+/** В Codex 0.179 имя из ImageView и байты из вывода exec лежат в разных строках.
+ *  Берём только просмотры внутри того же вызова. Если страница начинается с вывода
+ *  (включая длинную строку), дочитываем одно окно перед ней без сдвига курсоров. */
+async function nameCodexImages(
+  fh: FileHandle, start: number, id: string, assets: RichAsset[], rows: Row[] = [], index = rows.length,
+): Promise<void> {
+  if (!assets.some(a => a.kind === 'image' && !a.name)) return;
+  const views: string[] = [];
+  const scan = (context: Row[], end: number): boolean => {
+    for (let i = end - 1; i >= 0; i--) {
+      const row = context[i];
+      if (row.broken || row.results?.length) return true;
+      // Путь прямого view_image нужен только при отсутствии отдельного события.
+      if (row.imageView !== undefined && (!row.entries.length || !views.length)) views.push(row.imageView);
+      if (!row.entries.length) continue;
+      const call = row.entries[0];
+      if (callIds.get(call) === id && views.length) labelViewedImages(assets, views.reverse());
+      return true;
+    }
+    return false;
+  };
+  if (scan(rows, index)) return;
+  const end = rows[0]?.start ?? start;
+  if (!end) return;
+  const from = Math.max(0, end - WINDOW_MIN);
+  const prefix = linesOf(await window(fh, from, end), from, 'codex', from > 0);
+  scan(prefix.rows, prefix.rows.length);
+}
+
 /** Собирает страницу из куска: обрезает по лимиту, восстанавливает метки, ставит края.
  *  Записи одной строки не делятся между страницами — курсор всегда стоит на границе
  *  строки, поэтому строка с несколькими записями целиком либо входит, либо нет. */
-function assemble(
+async function assemble(
+  fh: FileHandle,
   agent: FileAgent,
   ino: number,
   slice: Slice,
   limit: number,
   fromBack: boolean,
-): FeedPage {
+): Promise<FeedPage> {
   const rows = slice.rows;
   // Обрезка по лимиту и потолку ответа — один проход; направление задаёт шаг. Записи
   // одной строки не делятся между страницами, поэтому строка входит целиком либо никак,
@@ -569,18 +594,24 @@ function assemble(
   let edge = -1;
   const replies: CodexQuestionReply[] = [];
   for (let i = fromBack ? rows.length - 1 : 0; i >= 0 && i < rows.length; i += step) {
+    const row = rows[i];
+    const id = row.results?.[0]?.id;
+    if (agent === 'codex' && id) {
+      const result = row.entries.find(e => e.resultEntry && e.assets?.length);
+      if (result?.assets) await nameCodexImages(fh, row.start, id, result.assets, rows, i);
+    }
     const updates: CodexQuestionReply[] = [];
-    if (agent === 'codex') for (const reply of (rows[i].answers ?? []).slice(0, QUESTION_MAX)) {
+    if (agent === 'codex') for (const reply of (row.answers ?? []).slice(0, QUESTION_MAX)) {
       const target = reply.index ?? reply.key;
       if (target === undefined || reply.call.length > 256 || (typeof target === 'string' && target.length > 256)) continue;
       updates.push({ file: String(ino), callId: reply.call, target, answer: reply.answer.slice(0, OPTION_MAX) });
     }
-    const weight = rows[i].entries.reduce((n, e) => n + weigh(e), 0) +
+    const weight = row.entries.reduce((n, e) => n + weigh(e), 0) +
       (updates.length ? Buffer.byteLength(JSON.stringify(updates)) : 0);
-    if ((taken > 0 || replies.length > 0) && (taken + rows[i].entries.length > limit || bytes + weight > RESPONSE_LIMIT))
+    if ((taken > 0 || replies.length > 0) && (taken + row.entries.length > limit || bytes + weight > RESPONSE_LIMIT))
       break;
     replies.push(...updates);
-    taken += rows[i].entries.length;
+    taken += row.entries.length;
     bytes += weight;
     edge = i;
   }
@@ -668,6 +699,7 @@ function fillTimes(entries: FeedEntry[]): void {
 interface Parsed {
   entries: FeedEntry[];
   broken: boolean;
+  imageView?: string;
   /** Результат вызова, если строка — вывод инструмента. */
   results?: { id: string; mark: ToolResult }[];
   /** Ответы на вопросы, если строка их несёт: результат вызова либо запись-ответ Codex. */
@@ -695,9 +727,11 @@ function classify(line: string, agent: FileAgent, offset: number): Parsed {
   const rec = raw as Record<string, unknown>;
   const results = resultsOf(rec, agent);
   const answers = answersOf(rec, agent);
+  const imageView = agent === 'codex' ? codexImageView(rec) : undefined;
   return {
     entries: withRich(rec, agent, offset, agent === 'claude' ? fromClaude(rec, offset) : fromCodex(rec, offset)),
     broken: false,
+    ...(imageView !== undefined ? { imageView } : {}),
     ...(results.length ? { results } : {}),
     ...(answers.length ? { answers } : {}),
   };
@@ -1834,6 +1868,7 @@ async function outcomeOf(
         if (found) {
           const rec = recordOf(text);
           const assets = rec ? richRecord(rec, agent).assets.filter((part) => part.callId === id).map((part) => part.asset) : [];
+          if (agent === 'codex' && assets.length) await nameCodexImages(fh, lineStart, id, assets);
           for (const asset of assets) if (asset.ref) asset.ref.cursor = `${ino}:${lineStart}`;
           return { ...found, ...(assets.length ? { assets } : {}) };
         }

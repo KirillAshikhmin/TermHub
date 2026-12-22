@@ -52,6 +52,32 @@ function basename(value: unknown): string | undefined {
   if (!remote) return undefined;
   try { return text(decodeURIComponent(new URL(remote).pathname.split('/').at(-1) ?? ''), 256); } catch { return undefined; }
 }
+
+/** У ImageView свой id, отличный от call_id внешнего exec. Событие принадлежит
+ *  только интервалу между вызовом и его выводом. Путь не становится ссылкой на диск. */
+export function codexImageView(record: Rec): string | undefined {
+  const p = rec(record.payload);
+  if (record.type === 'response_item' && p?.type === 'function_call' && p.name === 'view_image')
+    return basename(rec(parsed(p.arguments))?.path);
+  if (record.type !== 'event_msg' || p?.type !== 'item_completed') return undefined;
+  const item = rec(p.item);
+  // Даже без имени просмотр занимает место в последовательности картинок.
+  return item?.type === 'ImageView' ? basename(item.path) ?? '' : undefined;
+}
+
+export function labelViewedImages(assets: RichAsset[], views: string[]): void {
+  const images = assets.filter(a => a.kind === 'image');
+  if (images.length !== views.length) return;
+  let remaining = META_LIMIT - Buffer.byteLength(JSON.stringify(assets));
+  images.forEach((image, i) => {
+    if (image.name || !views[i]) return;
+    const bytes = Buffer.byteLength(JSON.stringify({ name: views[i] }));
+    if (bytes > remaining) return;
+    image.name = views[i];
+    remaining -= bytes;
+  });
+}
+
 function base64Size(data: string): number | undefined {
   // Проверка не выделяет декодированный многомегабайтный буфер на странице метаданных.
   if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return undefined;
