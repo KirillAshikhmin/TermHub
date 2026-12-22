@@ -898,8 +898,10 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
   const framed = signs.rule.test(rows[head]!.text);
   if (!framed && !blank(rows[head])) return 'no input frame';
   const block = rows.slice(head + 1, last + 1).map((row) => row.text);
+  const footer = block.join('  ');
+  const items = itemsOf(footer, profile);
   // Подсказки меню выглядят как подвал, а указатель списка — как знак ввода.
-  if (block.some((text) => signs.notFooter?.test(text))) return strange();
+  if (items.some((item) => signs.notFooterItem?.test(item))) return strange();
   const end = lastFilled(rows, head - 1);
   if (end < 0) return 'no input frame';
   let first = end;
@@ -936,8 +938,7 @@ function findBox(rows: Row[], last: number, profile: AgentProfile): Box | string
       if (below && !below.selected) return 'dialog not recognized';
     }
   }
-  const footer = block.join('  ');
-  return { top, first, last: end, footer, items: itemsOf(footer, profile), lines: block.map((text) => text.trim()) };
+  return { top, first, last: end, footer, items, lines: block.map((text) => text.trim()) };
 }
 
 /** `border` (opencode): полноэкранная рамка с `┃` слева. Низ рамки — строка `╹▀▀▀▀…`

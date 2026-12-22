@@ -128,6 +128,22 @@ async function seenQueue(f: Fake): Promise<string> {
   return live.screen.queueStamp!;
 }
 
+it.each(['framed-idle', 'statusline-working'])('Codex 0.179: смена подсказки во время работы не открывает терминал (%s)', async name => {
+  const lines = shot('codex', name).map(line => line.replace('Ready', 'Working'));
+  const at = lines.findIndex(line => line.includes('for shortcuts'));
+  expect(at).toBeGreaterThan(0);
+  const normal = lines[at]!;
+  const interrupt = '  ← for agents · \x1b[1mesc\x1b[0m to interrupt' + ' '.repeat(148) + '⚠ 7 warnings · f2 to view';
+  const f = fake('codex', lines);
+  for (const hint of [normal, interrupt, interrupt, normal]) {
+    lines[at] = hint;
+    expect(await sessionLive('work', f.src)).toMatchObject({ ok: true, screen: { kind: 'working', input: '' } });
+  }
+  lines[at] = interrupt + ' · enter select';
+  expect((await act(f, { kind: 'prompt', text: 'test' })).ok).toBe(false);
+  expect(f.sent).toEqual([]);
+});
+
 it('Codex 0.179: отправляет многострочный текст, если он не изменился перед Enter', async () => {
   const text = 'Первый абзац\n\nПоследняя строка';
   const f = fake('codex', 'framed-idle', sent => sent.startsWith('paste:') ? 'framed-input' : 'framed-idle');

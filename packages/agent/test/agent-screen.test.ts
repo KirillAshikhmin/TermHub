@@ -197,6 +197,21 @@ describe('Codex 0.179: ввод между линейками', () => {
   const prompt = lines.findIndex((line) => line.includes('›'));
   const box = lines.slice(prompt - 1);
 
+  it('подсказка esc to interrupt сама обозначает работу даже без строки состояния', () => {
+    const hint = '  esc to interrupt';
+    expect(readScreen([...box.slice(0, 3), hint], profile)).toMatchObject({ kind: 'working', input: '' });
+    expect(readScreen(['', '› draft', '', hint], profile)).toMatchObject({ kind: 'working', input: 'draft' });
+    expect(readScreen(['• old message', '', hint], profile).kind).toBe('unknown');
+  });
+
+  it('подсказка прерывания не разрешает клавиши диалога в том же подвале', () => {
+    for (const tail of [
+      ['  enter select · esc to interrupt'], ['  esc to interrupt · esc back'],
+      ['  esc to interrupt', '  enter to submit answer'], ['  esc to interrupt and send'],
+      ['  press esc to interrupt'], ['  esc to interrupt  esc close'],
+    ]) expect(readScreen([...box.slice(0, 3), ...tail], profile).kind, tail.join(' / ')).toBe('unknown');
+  });
+
   it('читает заглушку, узкий многострочный ввод и работу над полем', () => {
     expect(readScreen(lines, profile)).toMatchObject({ kind: 'idle', input: '', model: 'GPT-6.3-Astra' });
     expect(read('codex', 'framed-input')).toMatchObject({ kind: 'idle', input: 'Первый абзац\n\nПоследняя строка' });
