@@ -1,3 +1,5 @@
+import { sessionByOutput, sessionWorking } from './session-status';
+
 // Детектор «недавней активности» сессий (liveness) для индикатора-точки на табах
 // и карточках. Работает поверх SessionInfo.activityTs (таймстемп tmux
 // #{session_activity}): сравнивает его ТОЛЬКО с прошлым значением между поллами,
@@ -39,6 +41,11 @@ export class ActivityTracker {
   isHot(name: string): boolean {
     const e = this.map.get(name);
     return e !== undefined && e.stale <= HOT_POLLS;
+  }
+
+  /** Таймер доступен уже при первом опросе, даже если сессия не подключена. */
+  isWorking(s: { name: string; title: string; working?: boolean }): boolean {
+    return sessionWorking(s.title) || (sessionByOutput(s.title) && (s.working ?? this.isHot(s.name)));
   }
 
   /** Сброс состояния (для тестов). */

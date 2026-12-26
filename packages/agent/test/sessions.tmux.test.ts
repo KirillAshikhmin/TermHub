@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -56,6 +56,27 @@ describe.skipIf(!tmuxAvailable)('SessionService — реальный tmux (из�
 
     await svc.kill('main');
     expect(await svc.list()).toEqual([]);
+  });
+
+  it('видит таймер в отключённой панели и снимает признак, когда остаётся только цитата', async () => {
+    const tmux = (...args: string[]) => execFileSync('tmux', ['-L', socketName, ...args], { encoding: 'utf8' });
+    const line = 'Preparing two worktrees (1m 34s • esc to interrupt)';
+    const script = [
+      'const line = ' + JSON.stringify(line),
+      'console.log(line)',
+      'process.stdin.on("data", () => console.log("\\x1b[2J\\x1b[H› " + line))',
+    ].join(';');
+    tmux('new-session', '-d', '-x', '120', '-s', 'timer', process.execPath, '-e', script);
+    try {
+      await vi.waitFor(async () => {
+        expect((await svc.list()).find(s => s.name === 'timer')).toMatchObject({ attached: 0, working: true });
+      });
+      tmux('send-keys', '-t', '=timer:', 'Enter');
+      await vi.waitFor(async () => {
+        expect(tmux('capture-pane', '-p', '-t', '=timer:')).toContain('› ' + line);
+        expect((await svc.list()).find(s => s.name === 'timer')!.working).toBeFalsy();
+      });
+    } finally { await svc.kill('timer'); }
   });
 
   it('трижды create с autoName → main, main1, main2; повтор без autoName → ошибка', async () => {

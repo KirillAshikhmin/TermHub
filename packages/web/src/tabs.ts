@@ -14,7 +14,7 @@ import { openRenameModal, renderSessionCard } from './dashboard';
 import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder, writeSortMode } from './session-sort';
 import { clearRestoredOrder, readRestoredOrder } from './workbench-layout';
 import { activity } from './activity';
-import { sessionByOutput, sessionTitleText, sessionWorking } from './session-status';
+import { sessionTitleText } from './session-status';
 import {
   AGENT_MARK,
   clearGroupHeaders,
@@ -443,7 +443,7 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
       render(latest); // полоса вкладок идёт в том же порядке
     };
     for (const s of shown) {
-      const hot = sessionWorking(s.title) || (sessionByOutput(s.title) && activity.isHot(s.name));
+      const hot = activity.isWorking(s);
       // 🔔 — только пока звонок «не прочитан»; у текущей сессии он всегда прочитан.
       const info = { ...s, bell: bellUnseen(s.name) };
       const card = renderSessionCard(info, t, {
@@ -593,9 +593,7 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
     for (const s of sessions) {
       const existing = tabs.get(s.name);
       const isCurrent = s.name === opts.current;
-      // Работает: Claude-спиннер в заголовке; не-Claude сессии — fallback по
-      // session_activity (потока к ним нет, судим по опросу).
-      const show = sessionWorking(s.title) || (sessionByOutput(s.title) && activity.isHot(s.name));
+      const show = activity.isWorking(s);
       // 🔔 — только пока звонок «не прочитан» (не открывали сессию).
       const info = { ...s, bell: bellUnseen(s.name) };
       if (existing) updateSessionTab(existing, info, isCurrent, t, show);
@@ -617,7 +615,7 @@ export function mountSessionTabs(opts: SessionTabsOpts): {
     syncSideHeader(
       side,
       { ...cur, bell: false },
-      sessionWorking(cur.title) || (sessionByOutput(cur.title) && activity.isHot(cur.name)),
+      activity.isWorking(cur),
     );
     const focusInside = document.activeElement instanceof Node && strip.contains(document.activeElement);
     if (!focusInside) {

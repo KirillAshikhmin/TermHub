@@ -27,6 +27,15 @@ afterEach(() => {
 });
 
 describe('parseListOutput', () => {
+  it('сохраняет признак работы Codex из любой панели независимо от звонка и заголовка', () => {
+    const sessions = 'sprut_app9\t/p\t100\t0\tПроект\nidle\t/p\t100\t0\tЧат\n';
+    const panes = 'sprut_app9\tcodex\t0:52\nsprut_app9\tzsh\t0\nidle\tcodex\t1:0\n';
+    const [active, idle] = parseListOutput(sessions, panes);
+    expect(active).toMatchObject({ working: true, title: 'Проект', command: 'codex', bell: false });
+    expect(idle.bell).toBe(true);
+    expect(idle.working).toBeFalsy();
+  });
+
   it('парсит оба формата, выбирает не-shell команду и агрегирует bell', () => {
     const sessions =
       'main\t/Users/x/projects/app\t1783744494\t1\t⠂ Сборка\n' +

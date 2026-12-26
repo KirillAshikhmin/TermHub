@@ -1215,6 +1215,22 @@ describe('фоновые агенты и команды', () => {
 });
 
 describe('structured activity remains separate from screen authority', () => {
+  it('показывает текущее действие Codex и таймер даже при свежем событии начала хода', async () => {
+    const activity = { kind: 'working', source: 'codex-transcript', at: Date.now(), observedAt: Date.now() } as const;
+    const frame = (status: string, elapsed: number) => live({ kind: 'working', status, elapsed }, { agent: 'codex', activity });
+    const fx = fixture(frame('Preparing two worktrees', 94));
+    const h = await mount(fx);
+    const state = q('.th-live__state')!;
+    expect(state.textContent).toBe('Preparing two worktrees · 1m 34s');
+    expect(state.title).toContain('Preparing two worktrees');
+    fx.next(frame('Reviewing approval request', 104));
+    await h.refresh();
+    expect(state.textContent).toBe('Reviewing approval request · 1m 44s');
+    fx.next(live(IDLE, { agent: 'codex' }));
+    await h.refresh();
+    expect(state.textContent).toBe(t('chat.live.idle'));
+  });
+
   it('shows a fresh lifecycle state without enabling controls from it', async () => {
     const fx = fixture(live(IDLE, { activity: { kind: 'working', source: 'codex-transcript', at: Date.now(), observedAt: Date.now() } }));
     await mount(fx);

@@ -6,6 +6,10 @@
 
 import type { AgentId, ChatCommand } from '@termhub/protocol/chat';
 
+// Конец строки работы Codex общий у чата и списка сессий. Синтаксис нужен
+// одновременно JavaScript и регулярным выражениям POSIX в формате tmux C/r.
+export const CODEX_TIMER = ' [(](([0-9]+h )?([0-9]+m )?[0-9]+s) • esc to interrupt[)]( · .*| *)$';
+
 /** Режим агента и чем он виден в подвале экрана. Режим без `sign` — тот, что подвал
  *  не называет вовсе (у Codex так выглядит обычный режим). */
 export interface ModeSign {
@@ -632,7 +636,7 @@ const CODEX: AgentProfile = {
     sideNotice: /^\s{8,}⚠ (\S.*)$/,
     // Codex 0.179 меняет подпись по ходу работы. Узнаём её по таймеру и Esc,
     // пропускаем спиннер, исключаем реплики «› …» и строки очереди с отступом.
-    status: /^(?:[^\s\p{L}\p{N}›] )?([^\s›].*?) \(((?:\d+h )?(?:\d+m )?\d+s) • esc to interrupt\)(?: · .*)?$/u,
+    status: new RegExp(/^(?:[^\s\p{L}\p{N}›] )?([^\s›].*?)/u.source + CODEX_TIMER, 'u'),
     queue: {
       item: /^\s+↳\s/,
       // Сообщение рисуется не больше чем тремя строками, дальше — строка «…».

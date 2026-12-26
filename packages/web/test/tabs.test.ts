@@ -178,6 +178,21 @@ describe('mountSessionTabs', () => {
     tabs.teardown();
   });
 
+  it('показывает работу в фоновой вкладке Codex без спиннера и без изменения activityTs', async () => {
+    const idle = sessionFixture('sprut_app9', { command: 'codex', title: 'Проект', attached: 0, activityTs: 100 });
+    const running = { ...idle, working: true };
+    const { transport } = stubTransport([running, running, running, idle].map(s => [sessionFixture('a'), s]));
+    const tabs = mountSessionTabs({ ...baseOpts, transport });
+    await vi.advanceTimersByTimeAsync(0);
+    const tab = [...tabs.el.querySelectorAll('.th-tab')].find(el => el.textContent?.includes('sprut_app9'))!;
+    expect(tab.querySelector('.th-tab__activity')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(tab.querySelector('.th-tab__activity')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(tab.querySelector('.th-tab__activity')).toBeNull();
+    tabs.teardown();
+  });
+
   it('точка активности загорается на табе после роста activityTs', async () => {
     const { transport } = stubTransport([
       [sessionFixture('a', { activityTs: 100 }), sessionFixture('b', { activityTs: 100 })], // baseline

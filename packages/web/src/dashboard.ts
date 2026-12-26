@@ -16,7 +16,7 @@ import { activity } from './activity';
 import { termHash } from './routes';
 import { previewOf, refreshPreviews } from './session-preview';
 import { AGENT_MARK, clearGroupHeaders, groupSessions, syncGroupHeaders, syncSessionHead } from './session-view';
-import { sessionAgent, sessionByOutput, sessionTitleText, sessionWorking } from './session-status';
+import { sessionAgent, sessionTitleText } from './session-status';
 import { bellUnseen, observeBells, unseenBellCount } from './bell-seen';
 import { moveInOrder, readManualOrder, readSortMode, sortSessions, writeManualOrder, writeSortMode } from './session-sort';
 import { clearRestoredOrder, readRestoredOrder } from './workbench-layout';
@@ -506,7 +506,7 @@ export function mountDashboard(
     for (const session of sessions) {
       const existing = cards.get(session.name);
       // Работает: Claude-спиннер в заголовке; не-Claude сессии — fallback по опросу.
-      const hot = sessionWorking(session.title) || (sessionByOutput(session.title) && activity.isHot(session.name));
+      const hot = activity.isWorking(session);
       // 🔔 — только пока звонок «не прочитан» (не открывали сессию).
       const s = { ...session, bell: bellUnseen(session.name) };
       if (!existing) {

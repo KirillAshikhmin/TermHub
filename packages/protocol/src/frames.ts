@@ -106,6 +106,8 @@ export interface SessionInfo {
   command: string;
   activityTs: number;
   attached: number;
+  /** В панели виден активный таймер Codex. Отсутствие поля не означает простой. */
+  working?: boolean;
   /** Звонок: BEL в сессии ИЛИ Claude ждёт реакции (✳ в заголовке) — аналог звонка. */
   bell: boolean;
   /** Заголовок активной панели (tmux pane_title). Claude Code кодирует состояние:

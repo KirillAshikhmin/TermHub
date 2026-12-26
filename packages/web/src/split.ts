@@ -5,7 +5,8 @@ import { observeBells, bellUnseen, markBellSeen } from './bell-seen';
 import { resetDocumentTitle } from './document-title';
 import { t } from './i18n';
 import { SPLIT_MAX, splitHash } from './routes';
-import { sessionAgent, sessionTitleText, sessionWorking } from './session-status';
+import { sessionAgent, sessionTitleText } from './session-status';
+import { activity } from './activity';
 import { AGENT_MARK } from './tabs';
 import { openTermSettings } from './term-settings';
 import { mountTerminal, type TerminalHandle } from './term';
@@ -124,13 +125,14 @@ export function mountSplit(root: HTMLElement, sessions: string[], transport: Tra
     try {
       const list = await transport.list();
       if (stopped) return;
+      activity.observe(list);
       observeBells(list);
       for (const s of list) {
         const head = heads.get(s.name);
         if (!head) continue;
         const text = sessionTitleText(s.title);
         head.name.textContent = text && text !== s.name ? `${text} · ${s.name}` : s.name;
-        head.pane.classList.toggle('is-working', sessionWorking(s.title));
+        head.pane.classList.toggle('is-working', activity.isWorking(s));
         // Звонок панели, в которой стоит фокус, прочитан: на неё и так смотрят.
         const focused = head.pane.contains(document.activeElement);
         if (focused) markBellSeen(s.name);

@@ -14,13 +14,18 @@ export { isExistingSessionName } from './tmux-session.js';
 import { runTmux, isNoServerError, type TmuxError } from './tmux-run.js';
 import type { SessionChange } from './workbench-autosave.js';
 import { validResume, workbenchSubpath } from './workbench-request.js';
+import { CODEX_TIMER } from './agent-profiles.js';
 
 const POLL_INTERVAL_MS = 2000;
 
 /** Форматы вывода tmux (поля разделены табом). */
 const SESSION_FORMAT =
   '#{?@termhub_gradle_cmd,,#{session_name}\t#{session_path}\t#{session_activity}\t#{session_attached}\t#{pane_title}}';
-const PANE_FORMAT = '#{session_name}\t#{pane_current_command}\t#{window_bell_flag}';
+// У отключённого Codex session_activity может стоять весь ход. C/r ищет
+// таймер на видимом экране и отдаёт номер строки (0, если нет совпадения).
+// Содержимое панели в список не попадает, отдельный capture-pane не нужен.
+const PANE_FORMAT = '#{session_name}\t#{pane_current_command}\t#{window_bell_flag}' +
+  '#{?#{m/r:^(codex|node)$,#{pane_current_command}},:#{C/r:^[^ ›].*' + CODEX_TIMER + '},}';
 
 // «Работает ли» определяется общим с вебом правилом (protocol/session-title):
 // индикатор в начале pane_title, кроме ✳. Своя копия регулярки тут уже приводила
@@ -152,13 +157,15 @@ function nonEmptyLines(out: string): string[] {
 export function parseListOutput(sessionsOut: string, panesOut: string): SessionInfo[] {
   const commandsBySession = new Map<string, string[]>();
   const bellBySession = new Map<string, boolean>();
+  const working = new Set<string>();
   for (const line of nonEmptyLines(panesOut)) {
     const parts = line.split('\t');
     if (parts.length < 3) continue;
-    // name = первое поле, bell = последнее, command = всё между ними (склеено табом обратно —
+    // name = первое поле, bell[:строка таймера] = последнее, command = всё между ними (склеено табом обратно —
     // единственное поле, способное содержать таб, это command).
     const name = parts[0]!;
-    const bellFlag = parts[parts.length - 1];
+    const [bellFlag, timerRow] = parts[parts.length - 1]!.split(':');
+    if (Number(timerRow) > 0) working.add(name);
     const command = parts.slice(1, -1).join('\t');
     const commands = commandsBySession.get(name) ?? [];
     commands.push(command);
@@ -186,6 +193,7 @@ export function parseListOutput(sessionsOut: string, panesOut: string): SessionI
       command,
       activityTs: Number(activity) * 1000,
       attached: Number(attached),
+      ...(working.has(name) ? { working: true } : {}),
       bell: bellBySession.get(name) ?? false,
       title,
     });

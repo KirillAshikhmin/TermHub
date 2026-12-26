@@ -669,8 +669,10 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
         : kind === 'question' || kind === 'permission' ? t('chat.live.asking')
         : kind === 'menu' ? t('chat.live.menu')
         : t('chat.live.unknown');
-      stateEl.textContent = activity ? label : stateText(s.screen, label);
-      stateEl.title = activity ? `${label} · ${t('chat.live.structured')} (${activity.source})` : stateEl.textContent;
+      // Начало хода из журнала подтверждает работу, а текущее действие и время
+      // меняются прямо на экране Codex.
+      stateEl.textContent = displayKind === kind ? stateText(s.screen, label) : label;
+      stateEl.title = activity ? `${stateEl.textContent} · ${t('chat.live.structured')} (${activity.source})` : stateEl.textContent;
     }
     const queued = !offline && s?.screen.queued ? s.screen.queued : 0;
     queuedEl.hidden = queued <= 0;
