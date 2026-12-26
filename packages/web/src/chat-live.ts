@@ -51,6 +51,9 @@ export interface LiveHost {
   onSessionEnded?: () => void;
 }
 
+type AnswerAction = Extract<ChatAction, { kind: 'answer' }>;
+type FeedReply = 'sent' | 'review' | 'other' | 'failed';
+
 export interface LiveHandle {
   /** Последнее известное состояние экрана; null — агента нет или ответа ещё не было. */
   state(): LiveState | null;
@@ -60,6 +63,8 @@ export interface LiveHandle {
   /** Действие в сессию. Экран из ответа применяется сразу; сеть сломалась — исключение
    *  (и «нет связи» на экране). Отказ агента — значение `{ok:false}`. */
   act(action: ChatAction): Promise<ActResult>;
+  /** Открыть ожидающий вопрос в терминале и сверить его до показа карточки. */
+  answerFromFeed(screen: ScreenState, choose: (q: ScreenQuestion) => AnswerAction | undefined, review: boolean): Promise<FeedReply>;
   /** Перечитать экран сейчас, не дожидаясь секунды. */
   refresh(): Promise<void>;
   /** Подписка на состояния; `changed` — сменился вид экрана. Возвращает отписку. */
@@ -557,6 +562,27 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     return box;
   };
 
+  /** Переносим черновик только в тот же шаг, в том числе после отказа агента. */
+  const fillAnswer = (action: AnswerAction): void => {
+    if (!card || cardKey !== 'question:' + action.stamp) return;
+    const previous = card.querySelector<HTMLButtonElement>('.th-live-q__submit');
+    if (previous) {
+      previous.remove();
+      cardInputs = cardInputs.filter(item => item !== previous);
+    }
+    if (action.text !== undefined) {
+      const input = card.querySelector<HTMLInputElement>('.th-live-q__input');
+      if (input) input.value = action.text;
+      return;
+    }
+    const option = cardButtons.find(b => b.dataset.key === action.option);
+    if (!option) return;
+    for (const b of cardButtons) b.classList.toggle('is-pointer', b === option);
+    const submit = button('th-live-q__submit', t('chat.live.answer'), () => option.click());
+    cardInputs.push(submit);
+    card.append(submit);
+  };
+
   // ── Отрисовка ────────────────────────────────────────────────────────
   const resumeOf = (screen?: ScreenState) => screen?.kind === 'menu' && screen.menu === 'resume' ? screen.resume : undefined;
   const needsTerminal = (screen: ScreenState): boolean =>
@@ -922,6 +948,46 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     return res;
   };
 
+  // Между Shift+← и ответом Codex рисует вопрос. Не публикуем промежуточный
+  // экран и не даём запоздалому опросу вернуть его после успешного ответа.
+  const answerFromFeed: LiveHandle['answerFromFeed'] = async (screen, choose, review) => {
+    if (busy || actionPending || !canAct()) return 'failed';
+    busy = actionPending = true;
+    actionRevision++;
+    render();
+    try {
+      if (screen.pending && screen.kind !== 'question') {
+        const opened = await transport.act(session, { kind: 'show-question' });
+        if (!opened.ok) {
+          if (opened.reason === 'session-ended') endNotice.show();
+          return 'failed';
+        }
+        screen = opened.screen;
+      }
+      if (!canAct()) return 'failed';
+      const action = screen.kind === 'question' && screen.question ? choose(screen.question) : undefined;
+      if (!action || review) {
+        if (state) apply({ ...state, screen }, true);
+        if (!action) return 'other';
+        fillAnswer(action);
+        return 'review';
+      }
+      const sent = await act(action);
+      if (sent.ok) return 'sent';
+      if (canAct()) {
+        const fresh = await transport.live(session);
+        if (fresh.ok && canAct()) {
+          apply(fresh, true);
+          fillAnswer(action);
+        }
+      }
+      return 'failed';
+    } finally {
+      busy = actionPending = false;
+      if (!disposed) render();
+    }
+  };
+
   /** Действие по нажатию: одно за раз, отказ — тостом. Возвращает ответ или null. */
   const ui = async (action: ChatAction): Promise<ActResult | null> => {
     if (busy || actionPending || !canAct()) return null;
@@ -985,6 +1051,7 @@ export function mountLive(host: LiveHost, session: string, transport: Transport,
     state: () => state,
     absent: () => absent,
     act,
+    answerFromFeed,
     refresh: poll,
     subscribe: (fn) => {
       listeners.add(fn);

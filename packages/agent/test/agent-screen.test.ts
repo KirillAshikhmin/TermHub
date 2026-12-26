@@ -220,6 +220,22 @@ describe('Codex 0.179: ввод между линейками', () => {
     expect(readScreen(busy.slice(2), profile)).toMatchObject({ kind: 'working', status: 'Working' });
   });
 
+  it('читает произвольное действие со спиннером, таймером и припиской о терминале', () => {
+    const status = '• Проверяю сборку (этап 2) (1h 02m 03s • esc to interrupt) · 1 background terminal running';
+    expect(readScreen([status, '', ...box], profile)).toMatchObject({
+      kind: 'working', status: 'Проверяю сборку (этап 2)', elapsed: 3723,
+    });
+  });
+
+  it('не принимает текст запроса, очередь и неполные подписи за строку работы', () => {
+    for (const line of [
+      '› Checking latest timer (14m 49s • esc to interrupt)',
+      '  ↳ Checking latest timer (14m 49s • esc to interrupt)',
+      'Checking latest timer (14m 49s)', 'Checking latest timer (press • esc to interrupt)',
+      'Reviewing approval request (16m 10s • esc to interrupt and send immediately)',
+    ]) expect(readScreen([line, '', ...box], profile).kind, line).toBe('idle');
+  });
+
   it('не включает границу в текст и видит список прямо над ней', () => {
     const slash = shot('codex', 'framed-slash');
     expect(readScreen(slash, profile)).toMatchObject({ kind: 'idle', input: '/sta' });

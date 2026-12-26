@@ -144,6 +144,24 @@ it.each(['framed-idle', 'statusline-working'])('Codex 0.179: смена подс
   expect(f.sent).toEqual([]);
 });
 
+it('Codex 0.179: работа с меняющейся подписью и обычным подвалом заканчивается вместе с таймером', async () => {
+  const idle = shot('codex', 'framed-idle');
+  const prompt = idle.findIndex(line => line.includes('›'));
+  const box = [...idle.slice(prompt - 1, prompt + 2),
+    '  GPT-6.3 Astra xhigh · ~/work/project · Thinking', '  ← for agents · ? for shortcuts'];
+  const lines = ['Checking latest timer \x1b[2m(14m 49s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m', '', ...box];
+  const f = fake('codex', lines);
+  expect(await sessionLive('work', f.src)).toMatchObject({
+    ok: true, screen: { kind: 'working', status: 'Checking latest timer', elapsed: 889, input: '' },
+  });
+  lines.splice(0, 1, 'Reviewing approval request (16m 10s • esc to interrupt)', '  └ /bin/zsh -lc echo ok');
+  expect(await sessionLive('work', f.src)).toMatchObject({
+    ok: true, screen: { kind: 'working', status: 'Reviewing approval request', elapsed: 970, input: '' },
+  });
+  lines.splice(0, 3);
+  expect(await sessionLive('work', f.src)).toMatchObject({ ok: true, screen: { kind: 'idle', input: '' } });
+});
+
 it('Codex 0.179: отправляет многострочный текст, если он не изменился перед Enter', async () => {
   const text = 'Первый абзац\n\nПоследняя строка';
   const f = fake('codex', 'framed-idle', sent => sent.startsWith('paste:') ? 'framed-input' : 'framed-idle');

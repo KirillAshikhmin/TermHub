@@ -214,7 +214,6 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
         const observed = await transport.live(session);
         if (!current()) return false;
         if (!observed.ok) { await handle.refresh(); return false; }
-        let screen = observed.screen;
         const codex = entry.tool === 'request_user_input' || entry.tool === 'request_user_input_async';
         if (codex) {
           const mode = codexQuestionMode(question, observed);
@@ -229,22 +228,13 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
             return false;
           }
         }
-        if (screen.pending && screen.kind !== 'question') {
-          const opened = await handle.act({ kind: 'show-question' });
-          if (!current() || !opened.ok) { await handle.refresh(); return false; }
-          screen = opened.screen;
-        }
-        const q = screen.kind === 'question' ? screen.question : undefined;
-        const action = q && !q.multi && (!codex || sameQuestion(question, q)) ? nativeAnswer(q, pick) : undefined;
-        if (!action) {
-          toast(t(codex ? 'chat.question.other' : 'chat.question.gone'), 'info');
-          await handle.refresh();
-          return false;
-        }
-        const res = await handle.act(action);
-        if (!res.ok) { await handle.refresh(); toast(t('chat.question.failed'), 'error'); }
-        else feed.refresh();
-        return res.ok ? 'native' : false;
+        const review = codex && (entry.questions?.filter(q => !q.answer).length ?? 0) > 1;
+        const result = await handle.answerFromFeed(observed.screen, q =>
+          current() && !q.multi && (!codex || sameQuestion(question, q)) ? nativeAnswer(q, pick) : undefined, review);
+        if (result === 'sent') { feed.refresh(); return 'native'; }
+        if (result === 'other' && current()) toast(t(codex ? 'chat.question.other' : 'chat.question.gone'), 'info');
+        if (result === 'failed' && current()) toast(t('chat.question.failed'), 'error');
+        return false;
       } catch {
         if (!disposed) toast(t('chat.live.actFailed'), 'error');
         return false;

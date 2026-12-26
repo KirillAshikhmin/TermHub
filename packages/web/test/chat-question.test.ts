@@ -171,6 +171,140 @@ describe('ответ из записи вопроса в переписке', ()
     }) as unknown as Transport;
   const option = (i: number): HTMLElement => blocks()[0]!.querySelectorAll<HTMLElement>('.th-q__option')[i]!;
 
+  const RENDERED = {
+    ...OPENED,
+    question: { ...OPENED.question, freeText: true, title: 'Оставить копию demo или удалить? См. навык (/root/a/SKILL.md)' },
+  };
+
+  it('Codex 0.180: отвечает по оформленному вопросу без показа промежуточной панели даже во время опроса', async () => {
+    answer = () => page([structuredClone(ASKED)]);
+    const acts: unknown[] = [];
+    let finish!: () => void;
+    const hold = new Promise(resolve => { finish = () => resolve({ ok: true, screen: { kind: 'working' } }); });
+    const chat = mountChat(host, 'work', {
+      ...withLive(IDLE, acts, a => a.kind === 'show-question' ? { ok: true, screen: RENDERED } : hold),
+      live: async () => liveOf(acts.length ? RENDERED : IDLE),
+    } as Transport);
+    await flush();
+    option(1).click();
+    await flush();
+    await chat.live.refresh();
+    expect(acts).toEqual([{ kind: 'show-question' }, { kind: 'answer', stamp: 'st-1', option: '2' }]);
+    expect(host.querySelector('.th-live-q')).toBeNull();
+    finish();
+    await flush();
+    expect(option(1).classList.contains('is-chosen')).toBe(true);
+    chat.teardown();
+  });
+
+  it('передаёт свой ответ на вопрос с разметкой, переносом и пояснением один раз', async () => {
+    const q = structuredClone(ASKED);
+    q.questions![0]!.text = 'Какой **вариант** выбрать для `test`?\n\nПодробности ниже.';
+    const screen = { ...RENDERED, question: { ...RENDERED.question,
+      title: 'Какой вариант выбрать для test?', body: 'Подробности\nниже.' } };
+    answer = () => page([q]);
+    const acts: unknown[] = [];
+    const chat = mountChat(host, 'work', withLive(IDLE, acts, a => ({ ok: true, screen: a.kind === 'show-question' ? screen : IDLE })));
+    await flush();
+    blocks()[0]!.querySelector<HTMLInputElement>('.th-q__input')!.value = 'Мой ответ';
+    const send = blocks()[0]!.querySelector<HTMLButtonElement>('.th-q__send')!;
+    send.click();
+    send.click();
+    await flush();
+    expect(acts).toEqual([{ kind: 'show-question' }, { kind: 'answer', stamp: 'st-1', text: 'Мой ответ' }]);
+    expect(host.querySelector('.th-live-q')).toBeNull();
+    chat.teardown();
+  });
+
+  it('переносит текст в панель серии и сохраняет его при опросе до подтверждения', async () => {
+    const q = structuredClone(ASKED);
+    q.questions!.push({ text: 'Второй вопрос?' });
+    answer = () => page([q]);
+    const acts: unknown[] = [];
+    let screen: unknown = IDLE;
+    const chat = mountChat(host, 'work', { ...withLive(IDLE, acts, a => {
+      screen = a.kind === 'show-question' ? RENDERED : IDLE;
+      return { ok: true, screen };
+    }), live: async () => liveOf(screen) } as Transport);
+    await flush();
+    blocks()[0]!.querySelector<HTMLInputElement>('.th-q__input')!.value = 'Другая мысль';
+    blocks()[0]!.querySelector<HTMLButtonElement>('.th-q__send')!.click();
+    await flush();
+    await chat.live.refresh();
+    expect(acts).toEqual([{ kind: 'show-question' }]);
+    expect(host.querySelector<HTMLInputElement>('.th-live-q__input')?.value).toBe('Другая мысль');
+    host.querySelector<HTMLButtonElement>('.th-live-q__send')!.click();
+    await flush();
+    expect(acts[1]).toEqual({ kind: 'answer', stamp: 'st-1', text: 'Другая мысль' });
+    chat.teardown();
+  });
+
+  it('подсвечивает выбор в серии и подтверждает его без повторного выбора варианта', async () => {
+    const q = structuredClone(ASKED);
+    q.questions!.push({ text: 'Второй вопрос?' });
+    answer = () => page([q]);
+    const acts: unknown[] = [];
+    const chat = mountChat(host, 'work', withLive(IDLE, acts, a => ({ ok: true, screen: a.kind === 'show-question' ? RENDERED : IDLE })));
+    await flush();
+    option(1).click();
+    await flush();
+    expect(acts).toEqual([{ kind: 'show-question' }]);
+    expect(host.querySelector<HTMLElement>('.th-live-q__opt.is-pointer')?.dataset.key).toBe('2');
+    host.querySelector<HTMLButtonElement>('.th-live-q__submit')!.click();
+    await flush();
+    expect(acts).toEqual([{ kind: 'show-question' }, { kind: 'answer', stamp: 'st-1', option: '2' }]);
+    chat.teardown();
+  });
+
+  it('не теряет свой ответ при отказе агента, если тот же вопрос остался на экране', async () => {
+    answer = () => page([structuredClone(ASKED)]);
+    const acts: unknown[] = [];
+    const chat = mountChat(host, 'work', {
+      ...withLive(IDLE, acts, a => a.kind === 'show-question' ? { ok: true, screen: RENDERED } : { ok: false, reason: 'stale' }),
+      live: async () => liveOf(acts.length ? RENDERED : IDLE),
+    } as Transport);
+    await flush();
+    blocks()[0]!.querySelector<HTMLInputElement>('.th-q__input')!.value = 'Не терять';
+    blocks()[0]!.querySelector<HTMLButtonElement>('.th-q__send')!.click();
+    await flush();
+    expect(acts).toHaveLength(2);
+    expect(host.querySelector<HTMLInputElement>('.th-live-q__input')?.value).toBe('Не терять');
+    expect(blocks()[0]!.querySelector('.th-q__answer')).toBeNull();
+    chat.teardown();
+  });
+
+  it('отвечает в синхронной форме с дополнительным пунктом Codex для заметки', async () => {
+    answer = () => page([{ ...structuredClone(ASKED), tool: 'request_user_input' }]);
+    const form = { ...RENDERED, question: { ...RENDERED.question,
+      options: [...RENDERED.question.options.slice(0, 2), { key: '3', label: 'None of the above' }] } };
+    const acts: unknown[] = [];
+    const chat = mountChat(host, 'work', withLive(form, acts, () => ({ ok: true, screen: IDLE })));
+    await flush();
+    option(0).click();
+    await flush();
+    expect(acts).toEqual([{ kind: 'answer', stamp: 'st-1', option: '1' }]);
+    chat.teardown();
+  });
+
+  it('не отвечает на другой вопрос с теми же подписями или с изменёнными вариантами', async () => {
+    for (const question of [
+      { ...RENDERED.question, title: RENDERED.question.title.replace('/root/a/', '/root/b/') },
+      { ...RENDERED.question, options: [...RENDERED.question.options].reverse() },
+    ]) {
+      answer = () => page([structuredClone(ASKED)]);
+      const acts: unknown[] = [];
+      const other = { kind: 'question', question };
+      const chat = mountChat(host, 'work', withLive(IDLE, acts, () => ({ ok: true, screen: other })));
+      await flush();
+      option(0).click();
+      await flush();
+      expect(acts).toEqual([{ kind: 'show-question' }]);
+      expect(option(0).classList.contains('is-chosen')).toBe(false);
+      chat.teardown();
+      host.replaceChildren();
+    }
+  });
+
   it('вопрос ждёт в очереди Codex: нажатие варианта открывает вопрос и отвечает его клавишей', async () => {
     answer = () => page([structuredClone(ASKED)]);
     const acts: unknown[] = [];
