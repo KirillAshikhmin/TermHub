@@ -224,6 +224,15 @@ describe('оболочка чата', () => {
     chat.teardown();
   });
 
+  it('пока Codex не назвал свою беседу, чат показывает ожидание истории без ошибки', async () => {
+    const { transport } = fixture(() => ({ ok: false, reason: 'transcript-pending', detail: 'ambiguous' }));
+    const chat = mountChat(host, 'work', transport);
+    await flush();
+    expect(host.querySelector('.th-chat__empty')?.textContent).toContain(t('chat.pendingHistory'));
+    expect(host.querySelector('.th-loaderror')).toBeNull();
+    chat.teardown();
+  });
+
   it('агент вышел: «агент не запущен» и переход в терминал, который запоминает выбор', async () => {
     const { transport } = fixture(() => ({ ok: false, reason: 'no-agent', detail: '' }));
     const chat = mountChat(host, 'work', transport);

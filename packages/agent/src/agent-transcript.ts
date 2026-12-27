@@ -5,13 +5,11 @@
 //
 // Способа четыре, общего у них — только форма ответа:
 //   Claude — реестр ~/.claude/sessions/<pid>.json, поле `tmux` = адрес панели;
-//   Codex  — файлы, которые процесс панели и его потомки держат открытыми;
+//   Codex  — название потока в панели и базе, файлы клиента либо общего демона;
 //   opencode — беседа каталога панели в общей базе (`opencodeThread`);
 //   Claude, подключённый клиентом, — идентификатор сессии в аргументах этого клиента.
-// Ни заголовок панели, ни время файла в привязке не участвуют: на живых данных они сессии
-// не различают (заголовок пуст у двух панелей из семи, пишутся все одновременно). Рабочий
-// каталог тоже не различает (общий у восьми сессий) — поэтому у opencode, где другого
-// признака нет, привязка по каталогу честно отказывает, как только в нём два клиента.
+// Рабочий каталог сам по себе не различает сессии. У общего демона Codex при нескольких
+// клиентах в каталоге ждём однозначного названия потока, оставляя доступ к вводу в панель.
 //
 // Цепочки файлов здесь нет намеренно (D01). На живых данных 13.09.2026 проверено, что
 // продолжение и форк сессии Claude КОПИРУЮТ прежнюю беседу в новый файл: у пары
@@ -60,6 +58,8 @@ export type FailureReason =
    *  это от `unknown-format` нужно, чтобы экран ленты сказал «беседа пуста», а не «формат
    *  не разобран»: на живых данных так выглядит запущенная и ни разу не спрошенная сессия. */
   | 'no-transcript'
+  /** Клиент этой панели подтверждён, но журнал общего демона пока неоднозначен. */
+  | 'transcript-pending'
   /** Посмотреть не удалось: права, недоступный обход открытых файлов, сбой инструмента —
    *  или панели, про которую спрашивают, на сокете tmux уже нет. */
   | 'lookup-failed';
@@ -93,9 +93,9 @@ export interface TranscriptFailure {
   reason: FailureReason;
   /** Человекочитаемая причина: уходит в лог и на экран следующего этапа. */
   detail: string;
-  /** Только при `no-transcript`: чей это агент, когда определитель узнал его по процессу
-   *  панели (клиент Codex до первого сообщения беседы). Чату этого хватает, чтобы читать
-   *  экран и принять первый запрос. */
+  /** Клиент подтверждён по процессу панели, но файла ещё нет (`no-transcript`) или
+   *  общий демон Codex не позволяет выбрать его однозначно (`transcript-pending`).
+   *  При сбое самого обхода агент не выставляется. */
   agent?: AgentKind;
 }
 
@@ -846,9 +846,13 @@ export function codexMeta(head: string): CodexMeta | undefined {
 
 /** Процесс панели и все его потомки: у Codex rollout держит открытым не тот процесс, что
  *  запущен в панели, а его потомок (замер: node-обёртка не держит ничего). */
-function descendants(root: number, processes: Map<number, ProcessRow>): number[] {
+function descendants(root: number, processes: Map<number, ProcessRow>, skip?: (row: ProcessRow) => boolean): number[] {
   const byParent = new Map<number, number[]>();
   for (const row of processes.values()) {
+    if (skip?.(row)) {
+      if (row.pid === root) return [];
+      continue;
+    }
     const kids = byParent.get(row.ppid) ?? [];
     kids.push(row.pid);
     byParent.set(row.ppid, kids);
@@ -882,31 +886,33 @@ export async function resumeProcess(root: number, agent: 'claude' | 'codex'): Pr
   return JSON.stringify([identity(pane), ...matches.map(identity)]);
 }
 
-/** После /resume тот же клиент может держать другой транскрипт. */
+/** После /resume или первого сообщения у клиента может появиться новый транскрипт. */
 export function forgetCodexTranscript(pane: string): void {
   codexCache.delete(pane);
 }
 
+function isCodexDaemon(row: ProcessRow): boolean {
+  return /^(?:\S*\/)?codex\s+.*\bapp-server\b/.test(row.args ?? '');
+}
+
+/** У панели ровно один живой клиент, неоднозначен только выбор журнала. */
+function pendingCodex(detail: string): TranscriptFailure {
+  return { ...fail('transcript-pending', detail), agent: 'codex' };
+}
+
 /** Новые TUI передают запись беседы общему daemon. Каталог — только фильтр:
  *  при неоднозначности не выбираем «самый свежий» журнал чужой панели. */
-async function daemonCodexThread(pid: number, processes: Map<number, ProcessRow>, src: TranscriptSources): Promise<TranscriptResult | undefined> {
-  const isCodex = (args: string): boolean => /^(?:\S*\/)?codex(?:\s|$)/.test(args);
-  const isTui = (args: string): boolean => /^(?:\S*\/)?codex(?:$|\s+(?:-|resume\b|fork\b))/.test(args) && !/\bapp-server\b/.test(args);
-  const clients = descendants(pid, processes).filter((id) => {
-    const args = processes.get(id)?.args ?? '';
-    return isTui(args);
-  });
-  if (clients.length !== 1) return undefined;
-  const daemons = [...processes.values()].filter((row) => isCodex(row.args ?? '') && /\bapp-server\b/.test(row.args ?? ''));
+async function daemonCodexThread(client: number, processes: Map<number, ProcessRow>, src: TranscriptSources): Promise<TranscriptResult | undefined> {
+  const daemons = [...processes.values()].filter(isCodexDaemon);
   if (!daemons.length) return undefined;
-  const cwd = await src.processCwd(clients[0]);
+  const cwd = await src.processCwd(client);
   if (!cwd) return undefined;
   // Другой TUI в том же каталоге может ещё не открыть свой rollout. Даже один
   // подходящий файл daemon тогда не доказывает, что он принадлежит этой панели.
   for (const row of processes.values()) {
-    if (row.pid === clients[0] || !isTui(row.args ?? '')) continue;
+    if (row.pid === client || !isCodexTui(row.args ?? '')) continue;
     if ((await cwdOrNone(row.pid, src)) === cwd)
-      return fail('lookup-failed', 'Несколько клиентов Codex в одном каталоге: невозможно однозначно выбрать журнал');
+      return pendingCodex('Несколько клиентов Codex в одном каталоге: невозможно однозначно выбрать журнал');
   }
   const root = path.join(src.home, CODEX_SESSIONS_DIR);
   const files = new Set(await src.openFiles(daemons.map((row) => row.pid)));
@@ -922,12 +928,11 @@ async function daemonCodexThread(pid: number, processes: Map<number, ProcessRow>
     if (payload.cwd !== cwd || !['codex-tui', 'codex-cli'].includes(payload.originator)) continue;
     matches.push({ file, meta });
   }
-  if (matches.length > 1) return fail('lookup-failed', 'Несколько бесед Codex в каталоге панели: невозможно однозначно выбрать журнал');
+  if (matches.length > 1) return pendingCodex('Несколько бесед Codex в каталоге панели: невозможно однозначно выбрать журнал');
   const match = matches[0];
   return match ? found('codex', match.file, !match.meta.forkedFrom, true, match.meta.thread) : undefined;
 }
 
-/** Способ второй: открытые файлы процесса панели. undefined — Codex в панели нет. */
 /** TUI-клиент Codex в строке процесса (не демон `app-server`). */
 function isCodexTui(args: string): boolean {
   return /^(?:\S*\/)?codex(?:$|\s+(?:-|resume\b|fork\b))/.test(args) && !/\bapp-server\b/.test(args);
@@ -951,16 +956,13 @@ async function defaultPaneTitle(pane: string, socketName?: string): Promise<stri
  *  способ уточняет ответ, а не заменяет остальные. */
 async function codexByTitle(
   pane: string,
-  pid: number,
-  processes: Map<number, ProcessRow>,
+  client: number,
   src: TranscriptSources,
 ): Promise<TranscriptResult | undefined> {
   try {
-    const clients = descendants(pid, processes).filter((id) => isCodexTui(processes.get(id)?.args ?? ''));
-    if (clients.length !== 1) return undefined;
     const title = sessionTitleText((await src.paneTitle(pane)) ?? '');
     if (!title) return undefined;
-    const cwd = await src.processCwd(clients[0]);
+    const cwd = await src.processCwd(client);
     if (!cwd) return undefined;
     const threads = await src.codexThreads(cwd);
     const matches = (threads ?? []).filter((t) => t.name === title);
@@ -977,14 +979,16 @@ async function codexByTitle(
 }
 
 async function codexThread(
-  pid: number,
+  local: number[],
+  client: number | undefined,
   processes: Map<number, ProcessRow>,
   src: TranscriptSources,
 ): Promise<TranscriptResult | undefined> {
   const root = path.join(src.home, CODEX_SESSIONS_DIR);
-  const open = await src.openFiles(descendants(pid, processes));
+  if (!local.length) return undefined;
+  const open = await src.openFiles(local);
   const files = open.filter((f) => withinDir(f, root) && f.endsWith('.jsonl')).sort();
-  if (files.length === 0) return daemonCodexThread(pid, processes, src);
+  if (files.length === 0) return client === undefined ? undefined : daemonCodexThread(client, processes, src);
   let best: { file: string; started: number; forkedFrom: string; thread: string } | undefined;
   let metaSeen = false;
   for (const file of files) {
@@ -1075,20 +1079,26 @@ async function tryCodex(pane: string, snap: Snapshot, src: TranscriptSources): P
   const key = `${pid}:${row ? row.startedAt.getTime() : 0}`;
   const hit = codexCache.get(pane);
   if (hit && hit.key === key && hit.until > Date.now()) return hit.value;
+  // Общий app-server бывает потомком первого запустившего его клиента. Его файлы
+  // принадлежат разным панелям и должны проходить проверку daemonCodexThread.
+  const local = descendants(pid, processes, isCodexDaemon);
+  const clients = local.filter((id) => isCodexTui(processes.get(id)?.args ?? ''));
+  if (clients.length > 1) return fail('lookup-failed', `В панели ${pane} несколько клиентов Codex`);
+  const client = clients[0];
   // Название потока в заголовке панели — самая точная привязка: при общем демоне Codex ни
   // открытые файлы, ни рабочий каталог панели друг от друга не отличают.
-  let value = (await codexByTitle(pane, pid, processes, src)) ?? (await codexThread(pid, processes, src));
-  let ttl = CODEX_CACHE_TTL_MS;
+  let value = client === undefined ? undefined : await codexByTitle(pane, client, src);
+  value ??= await codexThread(local, client, processes, src);
   // Клиент Codex в панели есть, а файла беседы нет ни у него, ни у демона: беседу ещё не
   // начинали — rollout появляется с первым сообщением. Это не «агента нет»: чат обязан
   // дать написать первый запрос. Помнится недолго — файл вот-вот появится.
-  if (value === undefined && descendants(pid, processes).some((id) => isCodexTui(processes.get(id)?.args ?? ''))) {
+  if (value === undefined && client !== undefined) {
     value = {
       ...fail('no-transcript', `Codex в панели ${pane} беседу ещё не начинал: файла беседы на диске нет`),
       agent: 'codex',
     };
-    ttl = CODEX_FRESH_TTL_MS;
   }
+  const ttl = value && !value.ok && value.agent === 'codex' ? CODEX_FRESH_TTL_MS : CODEX_CACHE_TTL_MS;
   codexCache.set(pane, { key, until: Date.now() + ttl, value });
   return value;
 }

@@ -255,8 +255,8 @@ export function mountChat(host: HTMLElement, session: string, transport: Transpo
       box.className = 'th-chat__empty';
       const text = document.createElement('p');
       text.className = 'th-chat__empty-text';
-      if (reason === 'no-transcript') {
-        text.textContent = t('chat.empty');
+      if (reason === 'no-transcript' || reason === 'transcript-pending') {
+        text.textContent = reason === 'transcript-pending' ? t('chat.pendingHistory') : t('chat.empty');
         box.append(text);
         return box;
       }

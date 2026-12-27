@@ -11,7 +11,8 @@ import type { AgentId, ChatAction, ScreenState } from '@termhub/protocol/chat';
 import { agentInfo, sessionAct, sessionLive, type LiveSources } from '../src/agent-live.js';
 import { profileOf } from '../src/agent-profiles.js';
 import { readScreen } from '../src/agent-screen.js';
-import type { TranscriptResult } from '../src/agent-transcript.js';
+import { forgetCodexTranscript, resolve, type TranscriptResult, type TranscriptSources } from '../src/agent-transcript.js';
+import { sessionFeed, sessionResume } from '../src/session-feed.js';
 import { findSessionId } from '../src/tmux-session.js';
 
 describe('shell-ввод Claude', () => {
@@ -1711,6 +1712,62 @@ describe('sessionAct — возврат сообщения из очереди �
 });
 
 describe('живая проверка 12.11.2026: действия', () => {
+  it('первый запрос при двух Codex в одной папке уходит в свою панель и открывает только её журнал', async () => {
+    const home = '/nowhere';
+    const dir = home + '/.codex/sessions';
+    const mine = dir + '/new.jsonl';
+    const other = dir + '/other.jsonl';
+    const startedAt = new Date();
+    const readHead = vi.fn(async () => JSON.stringify({ type: 'session_meta', payload: {
+      id: '01a07307-c04e-7a62-8322-3fa3ce8122cb', cwd: '/work', originator: 'codex-tui', source: 'cli',
+    } }));
+    let title = '';
+    const sources: Partial<TranscriptSources> = {
+      home, readDir: async () => [], readHead,
+      panePids: async () => new Map([[PANE, 101], ['other:@2.%2', 102]]),
+      processTable: async () => [
+        { pid: 101, ppid: 1, startedAt, args: 'codex -c tui.animations=false' },
+        { pid: 102, ppid: 1, startedAt, args: 'codex' },
+        { pid: 103, ppid: 1, startedAt, args: 'codex app-server --managed-daemon' },
+      ],
+      processCwd: async () => '/work',
+      openFiles: async pids => pids.includes(103) ? [other] : [],
+      paneTitle: async () => title,
+      codexThreads: async () => [
+        { id: 'old', name: 'Other', rolloutPath: other },
+        { id: 'new', name: 'New', rolloutPath: mine },
+      ],
+    };
+    const lookup = (pane: string) => resolve(pane, sources);
+    const feed = { activePane: async () => PANE, resolve: lookup };
+    const f = fake('codex', 'fresh', sent => {
+      if (sent.startsWith('paste:')) return 'input';
+      if (sent === '\r') { title = 'New'; return 'working'; }
+    }, { command: 'codex' });
+    f.src.resolve = lookup;
+    forgetCodexTranscript(PANE);
+    try {
+      expect(await sessionLive('work', f.src)).toMatchObject({ ok: true, agent: 'codex', screen: { kind: 'idle' } });
+      expect(await sessionFeed('work', {}, feed)).toMatchObject({ ok: false, reason: 'transcript-pending' });
+      expect(await sessionResume('work', feed)).toBeUndefined();
+      expect(readHead).not.toHaveBeenCalled();
+      expect(await act(f, { kind: 'prompt', text: 'hello draft text' })).toMatchObject({ ok: true });
+      expect(f.sent).toEqual(['paste:hello draft text', '\r']);
+      expect(await lookup(PANE)).toMatchObject({ ok: true, files: [mine] });
+      expect(readHead).toHaveBeenCalledExactlyOnceWith(mine, expect.any(Number));
+    } finally { forgetCodexTranscript(PANE); }
+  });
+
+  it('при сбое поиска или смене команды панели клавиши не уходят', async () => {
+    const found: TranscriptResult = { ok: false, reason: 'lookup-failed', detail: 'ps failed', agent: 'codex' };
+    const failed = fake('codex', 'fresh', undefined, { found, command: 'codex' });
+    const shell = fake('codex', 'fresh', undefined, { found: { ...found, reason: 'transcript-pending' }, command: 'zsh' });
+    expect(await act(failed, { kind: 'prompt', text: 'test' })).toEqual({ ok: false, reason: 'lookup-failed', detail: 'ps failed' });
+    expect(await act(shell, { kind: 'prompt', text: 'test' })).toMatchObject({ ok: false, reason: 'no-agent' });
+    expect(failed.sent).toEqual([]);
+    expect(shell.sent).toEqual([]);
+  });
+
   it('Codex до первого сообщения беседы: состояние читается, первый запрос уходит', async () => {
     const found: TranscriptResult = { ok: false, reason: 'no-transcript', detail: 'беседы ещё нет', agent: 'codex' };
     const f = fake('codex', 'fresh', (sent) => (sent.startsWith('paste:') ? 'input' : sent === '\r' ? 'working' : undefined), {

@@ -411,7 +411,7 @@ describe('resolve: панель Codex', () => {
       readHead: async () => JSON.stringify(meta),
     }));
     if (count === 1) expect(res).toMatchObject({ ok: true, agent: 'codex', files: [ROOT_FILE] });
-    else expect(res).toMatchObject({ ok: false, reason: 'lookup-failed' });
+    else expect(res).toMatchObject({ ok: false, reason: 'transcript-pending', agent: 'codex' });
   });
 
   it('daemon: соседний клиент, умерший между ps и обходом, панель не слепит', async () => {
@@ -472,7 +472,19 @@ describe('resolve: панель Codex', () => {
     meta.payload.cwd = '/project';
     const processes = await base.processTable!();
     expect(await resolve(PANE, { ...base, processTable: async () => [...processes, { ...row(903, localStart()), args: 'codex' }] }))
-      .toMatchObject({ ok: false, reason: 'lookup-failed' });
+      .toMatchObject({ ok: false, reason: 'transcript-pending', agent: 'codex' });
+  });
+
+  it('два клиента в одной панели не дают разрешения вводить текст', async () => {
+    const res = await resolve(PANE, sources({
+      processTable: async () => [
+        row(900, localStart(), 1, 'zsh'),
+        row(901, localStart(), 900, 'codex'),
+        row(902, localStart(), 900, 'codex'),
+      ],
+    }));
+    expect(res).toMatchObject({ ok: false, reason: 'lookup-failed' });
+    expect(res).not.toHaveProperty('agent');
   });
 
   it('берёт корневой поток среди открытых файлов процесса панели и его потомков', async () => {
@@ -1029,6 +1041,13 @@ describe('Codex: привязка панели к потоку по назван
     // Та же панель с другим заголовком — другая беседа: раньше обе получали один файл.
     const other = await resolve(PANE, shared({ paneTitle: async () => 'MQTT' }));
     expect(other).toMatchObject({ ok: true, files: [OTHER_FILE] });
+  });
+
+  it('общий демон под процессом панели не делает чужие журналы файлами этой панели', async () => {
+    const res = await resolve(PANE, shared());
+    expect(res).toMatchObject({ ok: false, reason: 'transcript-pending', agent: 'codex' });
+    expect(res).not.toHaveProperty('files');
+    expect(res).not.toHaveProperty('resume');
   });
 
   it('название не нашлось или не единственное — определитель идёт прежним путём', async () => {

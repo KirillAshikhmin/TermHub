@@ -229,8 +229,7 @@ async function locate(session: string, src: SessionFeedSources): Promise<Located
   }
   if (!pane) return fail('lookup-failed', `session ${session} has no active pane`);
   const found = await src.resolve(pane);
-  // Причина отказа определителя доезжает как есть: те же четыре слова знает и агент, и
-  // экран, и новое слово для старой причины стоило бы им обоим правки.
+  // Причина отказа определителя передаётся как есть, включая ожидание своего журнала Codex.
   if (!found.ok) return { ok: false, reason: found.reason, detail: found.detail };
   // Определитель отдаёт файлы беседы от самого раннего к текущему, и лента строится по
   // текущему: он последний. Сегодня список из одного файла, и «последний» с «единственным»

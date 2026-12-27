@@ -185,6 +185,7 @@ function writeThinking(on: boolean): void {
 function failureText(res: { reason: string; detail: string }): string {
   if (res.reason === 'no-agent') return t('feed.fail.noAgent');
   if (res.reason === 'no-transcript') return t('feed.fail.noTranscript');
+  if (res.reason === 'transcript-pending') return t('chat.pendingHistory');
   if (res.reason === 'unknown-format') return t('feed.fail.unknownFormat');
   if (res.reason === 'forbidden') return t('feed.fail.forbidden');
   const base = t('feed.fail.lookupFailed');
@@ -203,7 +204,7 @@ export interface FeedChatOptions {
   onSessionEnded?: () => void;
   /** Пустой экран без беседы: узел вместо строки ошибки (приглашение написать запрос,
    *  «агент не запущен»). null — оставить обычный отказ. */
-  emptyState?: (reason: 'no-transcript' | 'no-agent') => HTMLElement | null;
+  emptyState?: (reason: 'no-transcript' | 'transcript-pending' | 'no-agent') => HTMLElement | null;
   /** Миниатюры картинок под сообщениями человека и агента (`chat-images.ts`). */
   images?: { attach(box: HTMLElement, text: string): void };
   visualization?: (ref: VisualizationRef) => HTMLElement;
@@ -453,7 +454,8 @@ export function mountFeed(host: HTMLElement, session: string, transport: Transpo
   const showNotice = (text: string, reason?: string): void => {
     noticeEl.hidden = false;
     // В чате у пустой беседы свои слова: приглашение написать запрос и «агент не запущен».
-    if (chat?.emptyState && items.length === 0 && (reason === 'no-transcript' || reason === 'no-agent')) {
+    if (chat?.emptyState && items.length === 0 &&
+        (reason === 'no-transcript' || reason === 'transcript-pending' || reason === 'no-agent')) {
       const node = chat.emptyState(reason);
       if (node) {
         noticeEl.replaceChildren(node);

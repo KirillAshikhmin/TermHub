@@ -157,6 +157,7 @@ export type FeedFailureReason =
   | 'no-agent'
   | 'unknown-format'
   | 'no-transcript'
+  | 'transcript-pending'
   | 'lookup-failed'
   | 'cursor-stale'
   | 'forbidden';

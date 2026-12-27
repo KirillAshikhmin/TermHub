@@ -278,9 +278,9 @@ async function look(session: string, src: LiveSources): Promise<Ctx | ChatFailur
     if (!found.live) return fail('no-agent', `the agent that wrote the transcript no longer runs in ${shot.pane}`);
     agent = found.agent;
     file = found.files.at(-1);
-  } else if (found.reason === 'no-transcript' && found.agent === 'codex') {
-    // Агент есть, беседы на диске ещё нет (её не начинали): чат обязан дать написать
-    // первый запрос. Агента называет сам определитель.
+  } else if (found.agent === 'codex' && (found.reason === 'no-transcript' || found.reason === 'transcript-pending')) {
+    // Определитель подтвердил клиента этой панели. До появления собственного журнала
+    // проверяем команду и экран как обычно, без истории и событий соседней беседы.
     agent = found.agent;
   } else if (found.reason === 'no-transcript' && found.agent === 'opencode') {
     // То же для opencode: клиент в панели есть, беседы в базе ещё нет.
@@ -774,6 +774,7 @@ async function prompt(ctx: Ctx, action: Extract<ChatAction, { kind: 'prompt' }>)
   // Отметка ставится до посылки: сорвавшаяся посылка могла дойти до панели.
   if (ctx.sent) ctx.sent.submitted = true;
   await press(ctx, queue ?? profile.keys.submit);
+  if (ctx.agent === 'codex' && !ctx.file) forgetCodexTranscript(ctx.pane);
   if (queue === undefined) {
     const accepts = (s: ScreenState): boolean => !atInput(s) || !s.input;
     const after = text === '/resume'
