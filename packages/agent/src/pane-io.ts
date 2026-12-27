@@ -108,7 +108,14 @@ async function keysTarget(
 function sendChunk(target: string, socketName: string | undefined, bytes: Uint8Array, run: TmuxRunner): Promise<string> {
   const hex = new Array<string>(bytes.length);
   for (let i = 0; i < bytes.length; i++) hex[i] = bytes[i]!.toString(16).padStart(2, '0');
-  return run(['send-keys', '-t', target, '-H', ...hex], { socketName, timeoutMs: TMUX_TIMEOUT_MS });
+  // После прокрутки tmux может разобрать байты вставки как команды copy-mode.
+  // Проверка и выход идут в той же очереди tmux перед каждым куском, включая Enter.
+  // -F проверяет формат без запуска оболочки. В команду попадает только ID из
+  // keysTarget (%панель или $сессия:), а ввод остаётся отдельными hex-аргументами.
+  return run([
+    'if-shell', '-F', '-t', target, '#{==:#{pane_mode},copy-mode}', `send-keys -t '${target}' -X cancel`, ';',
+    'send-keys', '-t', target, '-H', ...hex,
+  ], { socketName, timeoutMs: TMUX_TIMEOUT_MS });
 }
 
 const PASTE_OPEN = '\x1b[200~';

@@ -143,6 +143,39 @@ describe.skipIf(!tmuxAvailable)('pane-io — экран и ввод на нас�
     return text + 'x'.repeat(bytes - Buffer.byteLength(text));
   }
 
+  it.each(['emacs', 'vi'])('прокрутка %s: чат вставляет запрос и нажимает Enter ровно один раз', async (keys) => {
+    const target = `=${session}:`;
+    const other = `=${altSession}:`;
+    const mode = (pane: string) => tmux(['display-message', '-p', '-t', pane, '#{pane_mode}']).trim();
+    const before = receivedHex().length;
+    const text = bigText(1200);
+    tmux(['set-window-option', '-t', target, 'mode-keys', keys]);
+    tmux(['copy-mode', '-t', other]);
+    tmux(['copy-mode', '-t', target]);
+    try {
+      const shot = await capturePane(session, socketName);
+      expect(mode(target)).toBe('copy-mode'); // опрос чата не мешает чтению истории
+      let chunks = 0;
+      await pasteText(session, socketName, text, shot.pane, (args, opts) => {
+        if (args.includes('-H') && ++chunks === 2) tmux(['copy-mode', '-t', target]);
+        return runTmux(args, opts);
+      });
+      expect(chunks).toBeGreaterThan(1);
+      expect(mode(target)).toBe('');
+      // Терминал могут снова прокрутить между вставкой и подтверждением.
+      tmux(['copy-mode', '-t', target]);
+      await sendKeys(session, socketName, Uint8Array.of(13), shot.pane);
+      expect(mode(target)).toBe('');
+      expect(mode(other)).toBe('copy-mode');
+      const expected = Buffer.from('\x1b[200~' + text.replace(/\n/g, '\r') + '\x1b[201~\r').toString('hex');
+      await waitFor(() => receivedHex().length >= before + expected.length, 'вставка и Enter');
+      expect(receivedHex().slice(before) === expected).toBe(true);
+    } finally {
+      for (const pane of [target, other]) if (mode(pane) === 'copy-mode') tmux(['send-keys', '-t', pane, '-X', 'cancel']);
+      tmux(['set-window-option', '-u', '-t', target, 'mode-keys']);
+    }
+  });
+
   for (const [label, bytes] of [
     ['4 КиБ', 4 * 1024],
     ['20 КиБ', 20 * 1024],
@@ -184,7 +217,7 @@ describe.skipIf(!tmuxAvailable)('pane-io — экран и ввод на нас�
     const before = receivedHex().length;
     let calls = 0;
     const flaky: typeof runTmux = (args, opts) => {
-      if (args[0] === 'send-keys' && ++calls === 2) {
+      if (args.includes('send-keys') && ++calls === 2) {
         return Promise.reject(new Error('tmux send-keys failed: server exited unexpectedly'));
       }
       return runTmux(args, opts);
